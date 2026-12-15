@@ -1,0 +1,197 @@
+<!DOCTYPE html><html lang="en" data-theme="dark"> <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><meta name="generator" content="Astro v7.4.14"><meta name="description" content="HFuse puts two independent CUDA kernels into one block, each with its own share of the warps, so that while one kernel waits on memory, the SM can issue the other kernel's instructions. Using the Im2Col and bilinear-resize pair from the paper's artifact, this article shows how HFuse rewrites thread indices and barriers, how it chooses the thread split and register cap, and which kernel pairs horizontal fusion helps."><!-- noai/noimageai and the W3C TDM reservation (with /.well-known/tdmrep.json)
+         state that the text and images may not be mined or used to train AI. --><meta name="robots" content="noai, noimageai"><meta name="tdm-reservation" content="1"><!-- Which build served this page: channel, commit and branch. Not shown on the page. --><meta name="build" content="live edc3543 (release)"><meta name="theme-color" content="#070b17"><meta property="og:type" content="website"><meta property="og:title" content="Horizontal Fusion with HFuse: Warp Partitioning for Im2Col and Bilinear Resize"><meta property="og:description" content="HFuse puts two independent CUDA kernels into one block, each with its own share of the warps, so that while one kernel waits on memory, the SM can issue the other kernel's instructions. Using the Im2Col and bilinear-resize pair from the paper's artifact, this article shows how HFuse rewrites thread indices and barriers, how it chooses the thread split and register cap, and which kernel pairs horizontal fusion helps."><meta property="og:url" content="https://murmurwkk.github.io/blog/warp-partitioning-independent-gpu-kernels/"><link rel="canonical" href="https://murmurwkk.github.io/blog/warp-partitioning-independent-gpu-kernels/"><link rel="alternate" hreflang="en" href="https://murmurwkk.github.io/blog/warp-partitioning-independent-gpu-kernels/"><link rel="alternate" hreflang="zh-CN" href="https://murmurwkk.github.io/cn/blog/warp-partitioning-independent-gpu-kernels/"><!-- The header brand font is needed for the first paint; fetch it with the CSS. --><link rel="preload" href="/_astro/explora-latin.FLpWl7dG.woff2" as="font" type="font/woff2" crossorigin><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="alternate" type="application/rss+xml" title="Murmurwkk" href="/rss.xml"><title>Horizontal Fusion with HFuse: Warp Partitioning for Im2Col and Bilinear Resize</title><script>
+      // GitHub Pages cannot send a frame-ancestors header. A page loaded inside
+      // another site's frame hides itself and asks to open as the top page.
+      if (window.top !== window.self) {
+        document.documentElement.style.visibility = 'hidden';
+        try { window.top.location.replace(window.location.href); } catch {}
+      }
+    </script><script>
+      // A saved choice from the theme button wins; otherwise follow the system.
+      (() => {
+        let saved = null;
+        try { saved = localStorage.getItem('theme'); } catch {}
+        const system = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        const theme = saved === 'light' || saved === 'dark' ? saved : system;
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f6f8fa' : '#070b17');
+      })();
+    </script><link rel="stylesheet" href="/_astro/BaseLayout.DE-VHP7a.css"></head> <body id="top" class="reading-page" style="--site-background-image: url(/background.webp); --site-background-image-small: url(/background-small.webp)">  <header class="site-header" lang="en"> <div class="shell header-top"> <a class="brand" href="/" aria-label="Murmurwkk home"> <span class="brand-mark"><img src="/_astro/brand-icon.BmGDVjnH.webp" alt="" width="36" height="36"></span> <span class="brand-copy" lang="en"><strong>Murmurwkk</strong><small>AI Systems Lab</small></span> </a> <nav class="profile-tabs" aria-label="Main"> <a href="/" aria-label="Overview"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0ZM3.5 7.25h9a.75.75 0 0 1 0 1.5h-9a.75.75 0 0 1 0-1.5ZM8 3a.75.75 0 0 1 .75.75v8.5a.75.75 0 0 1-1.5 0v-8.5A.75.75 0 0 1 8 3Z"></path></svg>   <span>Overview</span>  </a><a href="/blog/" aria-label="Blog" aria-current="page">  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.75A.75.75 0 0 1 .75 1h4.5C6.35 1 7.35 1.42 8 2.1A3.76 3.76 0 0 1 10.75 1h4.5a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75h-4.5c-.8 0-1.54.31-2.1.87a.92.92 0 0 1-1.3 0A2.97 2.97 0 0 0 5.25 14H.75a.75.75 0 0 1-.75-.75V1.75Zm1.5.75v10h3.75c.73 0 1.41.17 2 .48V3.63A2.24 2.24 0 0 0 5.25 2.5H1.5Zm7.25 1.13v9.35a4.46 4.46 0 0 1 2-.48h3.75v-10h-3.75a2.24 2.24 0 0 0-2 1.13Z"></path></svg>  <span>Blog</span>  </a><a href="/about/" aria-label="About">   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 5.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm-5.5 11c0-1.73 2.44-2.75 5.5-2.75s5.5 1.02 5.5 2.75v.25a.75.75 0 0 1-1.5 0V13c0-.43-1.33-1.25-4-1.25S4 12.57 4 13v.25a.75.75 0 0 1-1.5 0V13Z"></path></svg> <span>About</span>  </a> </nav> <div class="header-actions"> <a class="header-github-link header-zhihu-link" href="https://www.zhihu.com/people/murmurmur-38" target="_blank" rel="noreferrer" aria-label="Zhihu profile"> <strong class="zhihu-mark" aria-hidden="true">知</strong> <span>Zhihu</span> <span aria-hidden="true">↗</span> </a> <a class="header-github-link" href="https://github.com/Murmurwkk" target="_blank" rel="noreferrer" aria-label="GitHub profile"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.64 0 8.13c0 3.59 2.29 6.64 5.47 7.71.4.08.55-.17.55-.39 0-.19-.01-.83-.01-1.51-2.01.38-2.53-.5-2.69-.96-.09-.23-.48-.96-.82-1.15-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.83.72 1.23 1.87.88 2.33.67.07-.53.28-.88.51-1.08-1.78-.21-3.64-.91-3.64-4.02 0-.89.31-1.62.82-2.19-.08-.2-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.5 7.5 0 0 1 8 3.91a7.4 7.4 0 0 1 2 .27c1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.96.08 2.16.51.57.82 1.3.82 2.19 0 3.12-1.87 3.81-3.65 4.02.29.25.54.74.54 1.5 0 1.08-.01 1.95-.01 2.22 0 .22.15.47.55.39A8.13 8.13 0 0 0 16 8.13C16 3.64 12.42 0 8 0Z"></path></svg> <span>GitHub</span> <span aria-hidden="true">↗</span> </a> <button class="theme-toggle" type="button" aria-label="Switch between light and dark theme"> <svg class="theme-icon theme-icon-sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.25A3.25 3.25 0 1 0 8 4.75a3.25 3.25 0 0 0 0 6.5ZM8 .5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 .5Zm0 12.5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 13ZM.5 8a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 .5 8Zm12.5 0a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 13 8ZM2.7 2.7a.75.75 0 0 1 1.06 0l.7.7A.75.75 0 0 1 3.4 4.46l-.7-.7a.75.75 0 0 1 0-1.06Zm8.84 8.84a.75.75 0 0 1 1.06 0l.7.7a.75.75 0 0 1-1.06 1.06l-.7-.7a.75.75 0 0 1 0-1.06ZM13.3 2.7a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 1 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0ZM4.46 11.54a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 0 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0Z"></path></svg> <svg class="theme-icon theme-icon-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 1.05a.75.75 0 0 1 .14.8 5.63 5.63 0 0 0 7.8 7.08.75.75 0 0 1 .98.93A7.2 7.2 0 1 1 5.4.9a.75.75 0 0 1 .8.15ZM4.78 2.98a5.7 5.7 0 1 0 8.14 7.77 7.14 7.14 0 0 1-8.14-7.77Z"></path></svg> </button> </div> </div> </header><script type="module">document.querySelector(`.theme-toggle`)?.addEventListener(`click`,()=>{let e=(document.documentElement.dataset.theme??`dark`)===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e,document.querySelector(`meta[name="theme-color"]`)?.setAttribute(`content`,e===`light`?`#f6f8fa`:`#070b17`);try{localStorage.setItem(`theme`,e)}catch{}});var e=document.querySelector(`.site-header`),t=window.scrollY,n=0,r=()=>{let r=Math.max(window.scrollY,0),i=r-t;e?.classList.toggle(`is-scrolled`,r>12),r<=12||i<-4?e?.classList.remove(`is-hidden`):i>4&&e?.classList.add(`is-hidden`),t=r,n=0};window.addEventListener(`scroll`,()=>{n||=window.requestAnimationFrame(r)},{passive:!0}),e?.addEventListener(`focusin`,()=>e.classList.remove(`is-hidden`));</script>  <main> <div class="article-layout has-toc"> <article class="article"> <header class="article-header"> <div class="reading-tools"> <p class="eyebrow doc-type-eyebrow" data-type="study-note">Study note</p> <nav class="language-switch" aria-label="Language"> <a lang="en" hreflang="en" href="/blog/warp-partitioning-independent-gpu-kernels/" aria-current="page">English</a> <a lang="zh-CN" hreflang="zh-CN" href="/cn/blog/warp-partitioning-independent-gpu-kernels/">中文</a> </nav> </div> <h1>Horizontal Fusion with HFuse: Warp Partitioning for Im2Col and Bilinear Resize</h1> <p class="article-description">HFuse puts two independent CUDA kernels into one block, each with its own share of the warps, so that while one kernel waits on memory, the SM can issue the other kernel&#39;s instructions. Using the Im2Col and bilinear-resize pair from the paper&#39;s artifact, this article shows how HFuse rewrites thread indices and barriers, how it chooses the thread split and register cap, and which kernel pairs horizontal fusion helps.</p> <div class="tag-row">  <a class="tag" href="/tags/CUDA/">#CUDA</a><a class="tag" href="/tags/HFuse/">#HFuse</a><a class="tag" href="/tags/Kernel%20Fusion/">#Kernel Fusion</a><a class="tag" href="/tags/Warp%20Scheduling/">#Warp Scheduling</a> </div> <details class="toc toc-inline"> <summary>Contents <span>6 sections</span></summary> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#idle-issue-slots-left-by-a-single-kernel">Idle issue slots left by a single kernel</a>  </div>  </li><li> <div class="toc-row"> <a href="#the-example-im2col-and-bilinear-resize">The example: Im2Col and bilinear resize</a>  </div>  </li><li> <div class="toc-row"> <a href="#how-hfuse-rewrites-the-two-kernels">How HFuse rewrites the two kernels</a>  </div>  </li><li> <div class="toc-row"> <a href="#choosing-the-split-and-the-register-cap">Choosing the split and the register cap</a>  </div>  </li><li> <div class="toc-row"> <a href="#results-in-the-paper">Results in the paper</a>  </div>  </li><li> <div class="toc-row"> <a href="#summary">Summary</a>  </div>  </li> </ol> </details> </header> <div class="prose"><p>Horizontal fusion merges two GPU kernels that share no data into one: in every block, some threads run the first kernel and the rest run the second. Memory traffic is the same before and after fusion; the gain comes from scheduling. The warps of both kernels are resident on the same SM, and while one kernel’s warps wait on memory, the scheduler can issue the other kernel’s instructions, which raises the SM’s issue-slot utilization.</p>
+<p>HFuse, a source-to-source CUDA compiler presented by Li and colleagues at CGO 2022, performs this fusion automatically. The article first describes the problem horizontal fusion addresses. It then uses the Im2Col and bilinear-resize pair from the paper’s artifact to show how HFuse rewrites thread indices and barriers and how it chooses the thread split and register cap, and ends with the paper’s results on the GTX 1080 Ti and V100. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf">Li et al., <em>Automatic Horizontal Fusion for GPU Kernels</em></a></p>
+<h2 id="idle-issue-slots-left-by-a-single-kernel">Idle issue slots left by a single kernel</h2>
+<p>A GPU hides latency with many resident warps. Each cycle, a warp scheduler picks one resident warp to issue from, provided that warp’s next instruction is ready; if every warp is waiting on memory or on an execution unit, the cycle is lost. The issue-slot utilization reported by nvprof is the share of cycles in which at least one instruction issued. The HFuse paper measured it for nine kernels running alone, and many of them leave most issue slots empty.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Kernel</th>
+<th align="right">1080 Ti time (ms)</th>
+<th align="right">V100 time (ms)</th>
+<th align="right">1080 Ti issue-slot utilization</th>
+<th align="right">V100 issue-slot utilization</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Im2Col</td>
+<td align="right">1.92</td>
+<td align="right">1.69</td>
+<td align="right">87.18%</td>
+<td align="right">63.81%</td>
+</tr>
+<tr>
+<td>MaxPool</td>
+<td align="right">1.93</td>
+<td align="right">1.97</td>
+<td align="right">7.99%</td>
+<td align="right">8.55%</td>
+</tr>
+<tr>
+<td>Upsample</td>
+<td align="right">1.72</td>
+<td align="right">2.41</td>
+<td align="right">34.32%</td>
+<td align="right">23.29%</td>
+</tr>
+<tr>
+<td>Histogram</td>
+<td align="right">1.70</td>
+<td align="right">1.90</td>
+<td align="right">14.46%</td>
+<td align="right">50.70%</td>
+</tr>
+<tr>
+<td>BatchNorm</td>
+<td align="right">2.15</td>
+<td align="right">1.90</td>
+<td align="right">61.83%</td>
+<td align="right">63.27%</td>
+</tr>
+<tr>
+<td>Blake256</td>
+<td align="right">38.43</td>
+<td align="right">37.33</td>
+<td align="right">91.01%</td>
+<td align="right">53.22%</td>
+</tr>
+<tr>
+<td>Blake2B</td>
+<td align="right">39.20</td>
+<td align="right">39.40</td>
+<td align="right">90.15%</td>
+<td align="right">52.44%</td>
+</tr>
+<tr>
+<td>SHA256</td>
+<td align="right">42.88</td>
+<td align="right">39.69</td>
+<td align="right">65.62%</td>
+<td align="right">49.07%</td>
+</tr>
+<tr>
+<td>Ethash</td>
+<td align="right">46.01</td>
+<td align="right">37.23</td>
+<td align="right">10.88%</td>
+<td align="right">4.17%</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Table 1. Time and issue-slot utilization of each kernel running alone, from Table I of the HFuse paper. The first five are deep-learning kernels and the last four are cryptocurrency-mining kernels.</em></p>
+<p>MaxPool and Ethash both stay below 11% issue-slot utilization, because their warps spend most of their time waiting on memory. Im2Col and Blake256 exceed 87% on the 1080 Ti. While the warps of a kernel of the first kind wait on memory, the scheduler can issue instructions from a kernel of the second kind, and issue slots that would sit empty get used. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=9">HFuse, Table I</a></p>
+<p>Two independent kernels submitted to different CUDA streams may also run concurrently, but the hardware does not guarantee that they share an SM. The kernel launched first may take every block slot on every SM, and the other kernel’s blocks then wait until its blocks retire. Horizontal fusion puts both kinds of warp into the same block, so they are always resident on the same SM.</p>
+<h2 id="the-example-im2col-and-bilinear-resize">The example: Im2Col and bilinear resize</h2>
+<p>Im2Col unfolds each input window of a convolution into one column of a matrix, which turns the convolution into a single matrix multiplication. Bilinear resize (listed as Upsample in the paper’s tables) enlarges or shrinks an image by interpolating between the four pixels around a fractional coordinate. The HFuse V100 test script contains the following configuration. Im2Col reads a 2,512×2,048 single-channel FP32 image with a 13×1 window, stride 1 and no padding, which gives 2,500×2,048 = 5,120,000 window positions; each position writes 13 values. Bilinear resize enlarges another image, 8 channels of 256×100, to 2,000×2,560 with aligned corners, also 5,120,000 positions, each writing 8 channel values. Neither kernel reads the other’s output, and the two results total about 410 MiB. <a href="https://doi.org/10.5281/zenodo.5789242">HFuse authors’ workloads and wrappers</a></p>
+<p>In Table 1, at the input sizes the paper chose, Im2Col reaches 87% issue-slot utilization on the 1080 Ti and resize 34%, and both run alone in 1.7–2.4 ms. Similar standalone times favor horizontal fusion; otherwise, once one branch finishes, its blocks hold only the other branch’s warps.</p>
+<h2 id="how-hfuse-rewrites-the-two-kernels">How HFuse rewrites the two kernels</h2>
+<p>The fused kernel must give each original kernel the same thread indices it saw when running alone. An original kernel may read <code>threadIdx.x</code> and <code>blockDim.x</code> inside several layers of helper functions, and merging only the entry points without rewriting the bodies would leave every <code>blockDim.x</code> returning the fused width of 1,024. HFuse works at the CUDA source level. It preprocesses the inputs, inlines calls, and renames local variables so they do not collide. It then generates variables for each branch’s virtual thread coordinates and virtual block dimensions, substitutes them for the built-ins, and uses thread-index ranges to decide which body each thread runs. For a multidimensional original block, HFuse first converts the physical thread index to a one-dimensional index, subtracts the branch’s starting index, and recovers the coordinates from the original block widths. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=5">HFuse, §III and Figures 4–5</a></p>
+<p>The candidate the artifact actually launches, <code>hfuse_idx_3</code>, uses 10,000 blocks of 1,024 threads: threads 0–511 run Im2Col and threads 512–1,023 run resize (Figure 1). The resize branch subtracts 512 from the thread index. Both branches start at the block index times the virtual width 512, and both use <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>512</mn><mi>G</mi></mrow><annotation encoding="application/x-tex">512G</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">512</span><span class="mord mathnormal">G</span></span></span></span> as the grid-stride step, where <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>G</mi></mrow><annotation encoding="application/x-tex">G</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">G</span></span></span></span> is the number of blocks. If the start were still computed with the fused width of 1,024, the Im2Col threads of block 1 would begin at position 1,024 and no thread would cover positions 512–1,023. Likewise, if the step were the thread count of the whole grid, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1024</mn><mi>G</mi></mrow><annotation encoding="application/x-tex">1024G</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">1024</span><span class="mord mathnormal">G</span></span></span></span>, the second loop iteration would skip some positions. <a href="https://zenodo.org/records/5789242">HFuse artifact, generated entry point</a></p>
+<p><img alt="A 1,024-thread block split at thread 512: warps 0 to 15 run Im2Col at position 512b plus t, warps 16 to 31 run resize at position 512b plus t minus 512. In block 1, thread 511 maps to Im2Col position 1,023 and thread 512 to resize position 512" loading="lazy" decoding="async" width="1108" height="514" src="/_astro/hfuse-thread-mapping.YJ2clTbW_29Yk1T.webp"></p>
+<p><em>Figure 1. The thread split of candidate <code>hfuse_idx_3</code>, shown for block 1. The branch boundary falls between two full warps, and each branch numbers its workers from zero.</em></p>
+<p>Because the boundary is a warp boundary, every warp belongs to exactly one branch. The split itself causes no divergence, and full masks for warp-level shuffles remain valid. A boundary at thread 500 would give warp 15 lanes from both branches, and the warp would have to run the two paths one after the other.</p>
+<p>Neither image kernel uses a barrier. A kernel that synchronizes shared memory with <code>__syncthreads()</code> cannot keep it after fusion, because the other branch’s threads never reach that barrier. HFuse replaces it with the PTX instruction <code>bar.sync id, n</code>, where n counts only the threads of that branch. In the paper’s Figure 4, the BatchNorm branch has 896 threads and the Histogram branch 128, and Histogram uses <code>bar.sync 2, 128</code> to synchronize only its own 128 threads. <a href="https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-bar">PTX ISA, CTA barriers</a></p>
+<h2 id="choosing-the-split-and-the-register-cap">Choosing the split and the register cap</h2>
+<p>HFuse picks a configuration by measurement. For a given fused block size, the search starts by giving the first branch 128 threads and adds 128, or four warps, at each step. Each split is profiled in two versions: one with no register limit, and one with a register cap computed from the two branches’ register needs, the fused kernel’s shared-memory use and the SM’s thread limit. The fastest version wins. Kernels with a hard-coded block size cannot be split freely, and the paper splits them evenly. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=6">HFuse, §III-B and Figure 6</a></p>
+<p>The register cap matters because the whole fused kernel has a single register count, and every thread is allocated what the more demanding branch needs. Take an SM with 65,536 registers and blocks of 1,024 threads, and consider only the register limit. At 32 registers per thread a block needs 32,768 registers, and two blocks can be resident on the SM at once. At 40 registers per thread a block needs 40,960, and only one fits. A register cap can let more blocks be resident, at the price of the compiler spilling the values that no longer fit to local memory. The extra memory instructions add memory stalls, and memory latency is exactly what fusion is meant to hide. <a href="https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/index.html#hardware-multithreading">CUDA Programming Guide, hardware multithreading</a></p>
+<p>The split also changes how each branch’s work is spread across the grid. Keep 10,000 blocks and give Im2Col 768 threads and resize 256. The 5,120,000 Im2Col positions are used up at block 6,666, and the later blocks hold only resize work. Each resize pass covers only 2,560,000 positions, so every resize thread loops twice (Figure 2).</p>
+<p><img alt="Two bar pairs over the 10,000 physical blocks. With a 512/512 split, Im2Col and resize both have work in every block, in one pass. With a 768/256 split, Im2Col work ends at block 6,666 and resize runs two passes in every block" loading="lazy" decoding="async" width="1144" height="640" src="/_astro/split-blocks.DsKH0NlY_ZxL56s.webp"></p>
+<p><em>Figure 2. Where each branch has work under two partitions of the same 10,000-block grid (computed).</em></p>
+<p>Once one branch finishes, the blocks it occupied hold only the other branch’s warps, and the benefit of horizontal fusion goes with it. The best split need not make both branches finish together, though. The caller waits for the moment both outputs are complete; as long as that moment comes earlier, one branch finishing first does no harm.</p>
+<h2 id="results-in-the-paper">Results in the paper</h2>
+<p>The paper evaluates 16 kernel pairs on a GTX 1080 Ti and a V100: 10 pairs formed from 5 deep-learning kernels and 6 pairs formed from 4 mining kernels. The baseline launches the two original kernels on parallel CUDA streams and is timed with nvprof from the first kernel’s launch to the second kernel’s end. The authors also vary the input size of one kernel to obtain different ratios of standalone times. On the pairs where fusion won consistently, the average speedup was 12.4%–55.1% on the 1080 Ti and 2.5%–60.8% on the V100. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=7">HFuse, §IV-B</a> · <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=8">Figure 7</a></p>
+<p>The paper concludes that fusion pays off most when one of the kernels is memory-bound. Ethash has 96.1% of its stalls on memory instructions and Blake256 only 1.3%, and their fused kernel has 23.9% higher issue-slot utilization than the two run separately. Blake256, Blake2B and SHA256 are all compute-bound, and at the representative inputs of the paper’s Table II, the three pairs formed from them are slower on the 1080 Ti than separate execution, with or without a register cap. The paper explains this by their competing for the same kind of compute resource. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=9">HFuse, §IV-C</a></p>
+<p>Table II of the paper gives each pair’s result at a representative input. The representative inputs are sized so that the two kernels’ standalone times are close, and every speedup is relative to running the original kernels on parallel streams on the same GPU. Table 2 shows four of the pairs.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Pair</th>
+<th>Register cap</th>
+<th align="right">1080 Ti speedup</th>
+<th align="right">V100 speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BatchNorm + Histogram</td>
+<td>None</td>
+<td align="right">+51.2%</td>
+<td align="right">−28.5%</td>
+</tr>
+<tr>
+<td>BatchNorm + Histogram</td>
+<td>Applied</td>
+<td align="right">+53.4%</td>
+<td align="right">+15.8%</td>
+</tr>
+<tr>
+<td>Histogram + Upsample</td>
+<td>None</td>
+<td align="right">+4.4%</td>
+<td align="right">−5.7%</td>
+</tr>
+<tr>
+<td>Histogram + Upsample</td>
+<td>Applied</td>
+<td align="right">+51.4%</td>
+<td align="right">+5.7%</td>
+</tr>
+<tr>
+<td>Blake256 + Ethash</td>
+<td>None</td>
+<td align="right">+17.0%</td>
+<td align="right">+30.3%</td>
+</tr>
+<tr>
+<td>Blake256 + Ethash</td>
+<td>Applied</td>
+<td align="right">+47.4%</td>
+<td align="right">+64.7%</td>
+</tr>
+<tr>
+<td>Im2Col + Upsample</td>
+<td>None</td>
+<td align="right">+5.4%</td>
+<td align="right">−10.8%</td>
+</tr>
+<tr>
+<td>Im2Col + Upsample</td>
+<td>Applied</td>
+<td align="right">−24.1%</td>
+<td align="right">−45.5%</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Table 2. Speedup over native execution for four kernel pairs at representative inputs, from Table II of the HFuse paper.</em></p>
+<p>The effect of the register cap depends on the pair. With the cap, Histogram + Upsample on the 1080 Ti rises from 38.5% to 77.6% occupancy and from a 4.4% to a 51.4% speedup. Im2Col + Upsample goes the other way: the cap raises occupancy from 42.7% to 73.7%, but the share of stalls on memory instructions climbs from 43.0% to 73.6%, and a 5.4% gain becomes a 24.1% loss. The paper attributes this to spilling: the cap forces the compiler to store values to local memory and read them back, and the extra memory traffic cancels the benefit of the additional resident warps. On the V100 this pair is slower than native execution with or without the cap. <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=10">HFuse, §IV-C</a> · <a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf#page=12">Table II</a></p>
+<p>So Im2Col with resize is not a good showcase for the performance of horizontal fusion. In Table 1, Im2Col already keeps its issue slots busy, and both kernels write large outputs, which leaves few idle resources for either to fill. The example is useful for showing every detail of the code transformation; a performance gain needs a pair whose resource demands complement each other.</p>
+<h2 id="summary">Summary</h2>
+<p>The gain from horizontal fusion depends on whether the two kernels complement each other. Fusion works best when one is memory-bound, the other compute-bound, and their standalone times are close. When both are compute-bound, or both are limited by memory bandwidth, fusion can be slower than running them separately. HFuse automates the error-prone steps, namely rewriting thread indices, replacing barriers, and searching splits and register caps, and it makes the final choice by measurement.</p>
+<details class="references">
+<summary>References</summary>
+<ol>
+<li><a href="https://www.cs.toronto.edu/~fanl/papers/hfuse-cgo22.pdf">Ao Li, Bojian Zheng, Gennady Pekhimenko and Fan Long, <em>Automatic Horizontal Fusion for GPU Kernels</em>, CGO 2022</a>. §III and Figures 4–6 explain code generation and configuration search; Figure 7, Table I and Table II in §IV report the measurements.</li>
+<li><a href="https://doi.org/10.5281/zenodo.5789242">HFuse authors’ CGO artifact, Zenodo record 5789242</a>. The workloads in <code>TorchKernel/call_v100.py</code>, the Im2Col and resize wrappers, and the generated <code>hfuse_idx_3</code> candidate.</li>
+<li><a href="https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/index.html#hardware-multithreading">NVIDIA, CUDA C++ Programming Guide 12.8, hardware multithreading</a>. Warp execution and the allocation of registers and block resources.</li>
+<li><a href="https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-bar">NVIDIA PTX ISA, CTA barriers</a>. Barrier identifiers, participant counts and ordering.</li>
+<li><a href="https://developer.nvidia.com/blog/cuda-pro-tip-write-flexible-kernels-grid-stride-loops/">Mark Harris, <em>CUDA Pro Tip: Write Flexible Kernels with Grid-Stride Loops</em></a>. Grid-stride loops decouple the total work from the launch size.</li>
+</ol>
+</details></div> </article> <aside class="toc toc-side" aria-label="Contents"> <p class="toc-title">Contents</p> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#idle-issue-slots-left-by-a-single-kernel">Idle issue slots left by a single kernel</a>  </div>  </li><li> <div class="toc-row"> <a href="#the-example-im2col-and-bilinear-resize">The example: Im2Col and bilinear resize</a>  </div>  </li><li> <div class="toc-row"> <a href="#how-hfuse-rewrites-the-two-kernels">How HFuse rewrites the two kernels</a>  </div>  </li><li> <div class="toc-row"> <a href="#choosing-the-split-and-the-register-cap">Choosing the split and the register cap</a>  </div>  </li><li> <div class="toc-row"> <a href="#results-in-the-paper">Results in the paper</a>  </div>  </li><li> <div class="toc-row"> <a href="#summary">Summary</a>  </div>  </li> </ol> </aside> </div> </main> <footer> <div class="shell footer-inner"> <span>© 2026 MUR</span> <a href="/rss.xml">RSS</a> </div> </footer> <button class="back-to-top" type="button" aria-label="Back to top" hidden> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2 3.4 7.8a.75.75 0 0 0 1.06 1.06L7.25 6.07v6.68a.75.75 0 0 0 1.5 0V6.07l2.79 2.79A.75.75 0 1 0 12.6 7.8L8 3.2Z"></path></svg> </button> <div id="translation-tip" role="tooltip" lang="zh-CN" hidden></div><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.iE2xYpyv.js"></script> </body> </html><script type="module">function e(e,t){let n=e.querySelector(`:scope > .toc-row > .toc-toggle`),r=e.querySelector(`:scope > .toc-sub`);n&&r&&(n.setAttribute(`aria-expanded`,String(t)),r.hidden=!t)}function t(t){t.parentElement?.querySelectorAll(`:scope > li.has-sub`).forEach(n=>e(n,n===t))}document.querySelectorAll(`.toc-toggle`).forEach(n=>{n.addEventListener(`click`,()=>{let r=n.closest(`li`);n.getAttribute(`aria-expanded`)===`true`?e(r,!1):t(r)})}),document.querySelectorAll(`.toc li.has-sub > .toc-row > a`).forEach(e=>{e.addEventListener(`click`,n=>{let r=e.closest(`li`);r.querySelector(`:scope > .toc-sub`)?.hasAttribute(`hidden`)&&e.closest(`.toc-inline`)&&n.preventDefault(),t(r)})}),document.querySelectorAll(`.toc-inline a`).forEach(e=>{e.addEventListener(`click`,t=>{t.defaultPrevented||e.closest(`details`)?.removeAttribute(`open`)})});var n=[...document.querySelectorAll(`.toc-side .toc-list > li > .toc-row > a`)],r=[...document.querySelectorAll(`.toc-side a`)],i=r.map(e=>({link:e,target:document.getElementById(decodeURIComponent(e.hash.slice(1)))})).filter(e=>!!e.target).sort((e,t)=>e.target.compareDocumentPosition(t.target)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);function a(){let e=window.innerHeight*.3,t;for(let{link:n,target:r}of i)if(r.getBoundingClientRect().top<=e)t=n;else break;let a=t?.closest(`.toc-list > li`)?.querySelector(`:scope > .toc-row > a`);r.forEach(e=>{e===a||e===t&&!n.includes(e)?e.setAttribute(`aria-current`,`location`):e.removeAttribute(`aria-current`)})}if(i.length){let e=0;window.addEventListener(`scroll`,()=>{e||=window.requestAnimationFrame(()=>{a(),e=0})},{passive:!0}),a()}</script>

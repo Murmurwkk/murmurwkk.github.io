@@ -1,0 +1,437 @@
+<!DOCTYPE html><html lang="en" data-theme="dark"> <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><meta name="generator" content="Astro v7.4.14"><meta name="description" content="An XOR swizzle removes the extra wavefronts of an FP32 GEMM's target shared reads, and double buffering with cp.async brings the next K tile into shared memory early. Both aim to keep the FMAs from waiting on shared memory, and both cost registers and residency. Paired timing on an RTX 5070 Laptop made the native 1024³ XOR single-buffered kernel 26.6% slower, and register caps reverse the ranking, so resource configuration is part of the explanation."><!-- noai/noimageai and the W3C TDM reservation (with /.well-known/tdmrep.json)
+         state that the text and images may not be mined or used to train AI. --><meta name="robots" content="noai, noimageai"><meta name="tdm-reservation" content="1"><!-- Which build served this page: channel, commit and branch. Not shown on the page. --><meta name="build" content="live edc3543 (release)"><meta name="theme-color" content="#070b17"><meta property="og:type" content="website"><meta property="og:title" content="Shared Memory in CUDA GEMM: Performance of XOR Swizzling and Double Buffering"><meta property="og:description" content="An XOR swizzle removes the extra wavefronts of an FP32 GEMM's target shared reads, and double buffering with cp.async brings the next K tile into shared memory early. Both aim to keep the FMAs from waiting on shared memory, and both cost registers and residency. Paired timing on an RTX 5070 Laptop made the native 1024³ XOR single-buffered kernel 26.6% slower, and register caps reverse the ranking, so resource configuration is part of the explanation."><meta property="og:url" content="https://murmurwkk.github.io/blog/cuda-double-buffering/"><link rel="canonical" href="https://murmurwkk.github.io/blog/cuda-double-buffering/"><link rel="alternate" hreflang="en" href="https://murmurwkk.github.io/blog/cuda-double-buffering/"><link rel="alternate" hreflang="zh-CN" href="https://murmurwkk.github.io/cn/blog/cuda-double-buffering/"><!-- The header brand font is needed for the first paint; fetch it with the CSS. --><link rel="preload" href="/_astro/explora-latin.FLpWl7dG.woff2" as="font" type="font/woff2" crossorigin><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="alternate" type="application/rss+xml" title="Murmurwkk" href="/rss.xml"><title>Shared Memory in CUDA GEMM: Performance of XOR Swizzling and Double Buffering</title><script>
+      // GitHub Pages cannot send a frame-ancestors header. A page loaded inside
+      // another site's frame hides itself and asks to open as the top page.
+      if (window.top !== window.self) {
+        document.documentElement.style.visibility = 'hidden';
+        try { window.top.location.replace(window.location.href); } catch {}
+      }
+    </script><script>
+      // A saved choice from the theme button wins; otherwise follow the system.
+      (() => {
+        let saved = null;
+        try { saved = localStorage.getItem('theme'); } catch {}
+        const system = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        const theme = saved === 'light' || saved === 'dark' ? saved : system;
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f6f8fa' : '#070b17');
+      })();
+    </script><link rel="stylesheet" href="/_astro/BaseLayout.DE-VHP7a.css"></head> <body id="top" class="reading-page" style="--site-background-image: url(/background.webp); --site-background-image-small: url(/background-small.webp)">  <header class="site-header" lang="en"> <div class="shell header-top"> <a class="brand" href="/" aria-label="Murmurwkk home"> <span class="brand-mark"><img src="/_astro/brand-icon.BmGDVjnH.webp" alt="" width="36" height="36"></span> <span class="brand-copy" lang="en"><strong>Murmurwkk</strong><small>AI Systems Lab</small></span> </a> <nav class="profile-tabs" aria-label="Main"> <a href="/" aria-label="Overview"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0ZM3.5 7.25h9a.75.75 0 0 1 0 1.5h-9a.75.75 0 0 1 0-1.5ZM8 3a.75.75 0 0 1 .75.75v8.5a.75.75 0 0 1-1.5 0v-8.5A.75.75 0 0 1 8 3Z"></path></svg>   <span>Overview</span>  </a><a href="/blog/" aria-label="Blog" aria-current="page">  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.75A.75.75 0 0 1 .75 1h4.5C6.35 1 7.35 1.42 8 2.1A3.76 3.76 0 0 1 10.75 1h4.5a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75h-4.5c-.8 0-1.54.31-2.1.87a.92.92 0 0 1-1.3 0A2.97 2.97 0 0 0 5.25 14H.75a.75.75 0 0 1-.75-.75V1.75Zm1.5.75v10h3.75c.73 0 1.41.17 2 .48V3.63A2.24 2.24 0 0 0 5.25 2.5H1.5Zm7.25 1.13v9.35a4.46 4.46 0 0 1 2-.48h3.75v-10h-3.75a2.24 2.24 0 0 0-2 1.13Z"></path></svg>  <span>Blog</span>  </a><a href="/about/" aria-label="About">   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 5.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm-5.5 11c0-1.73 2.44-2.75 5.5-2.75s5.5 1.02 5.5 2.75v.25a.75.75 0 0 1-1.5 0V13c0-.43-1.33-1.25-4-1.25S4 12.57 4 13v.25a.75.75 0 0 1-1.5 0V13Z"></path></svg> <span>About</span>  </a> </nav> <div class="header-actions"> <a class="header-github-link header-zhihu-link" href="https://www.zhihu.com/people/murmurmur-38" target="_blank" rel="noreferrer" aria-label="Zhihu profile"> <strong class="zhihu-mark" aria-hidden="true">知</strong> <span>Zhihu</span> <span aria-hidden="true">↗</span> </a> <a class="header-github-link" href="https://github.com/Murmurwkk" target="_blank" rel="noreferrer" aria-label="GitHub profile"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.64 0 8.13c0 3.59 2.29 6.64 5.47 7.71.4.08.55-.17.55-.39 0-.19-.01-.83-.01-1.51-2.01.38-2.53-.5-2.69-.96-.09-.23-.48-.96-.82-1.15-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.83.72 1.23 1.87.88 2.33.67.07-.53.28-.88.51-1.08-1.78-.21-3.64-.91-3.64-4.02 0-.89.31-1.62.82-2.19-.08-.2-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.5 7.5 0 0 1 8 3.91a7.4 7.4 0 0 1 2 .27c1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.96.08 2.16.51.57.82 1.3.82 2.19 0 3.12-1.87 3.81-3.65 4.02.29.25.54.74.54 1.5 0 1.08-.01 1.95-.01 2.22 0 .22.15.47.55.39A8.13 8.13 0 0 0 16 8.13C16 3.64 12.42 0 8 0Z"></path></svg> <span>GitHub</span> <span aria-hidden="true">↗</span> </a> <button class="theme-toggle" type="button" aria-label="Switch between light and dark theme"> <svg class="theme-icon theme-icon-sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.25A3.25 3.25 0 1 0 8 4.75a3.25 3.25 0 0 0 0 6.5ZM8 .5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 .5Zm0 12.5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 13ZM.5 8a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 .5 8Zm12.5 0a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 13 8ZM2.7 2.7a.75.75 0 0 1 1.06 0l.7.7A.75.75 0 0 1 3.4 4.46l-.7-.7a.75.75 0 0 1 0-1.06Zm8.84 8.84a.75.75 0 0 1 1.06 0l.7.7a.75.75 0 0 1-1.06 1.06l-.7-.7a.75.75 0 0 1 0-1.06ZM13.3 2.7a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 1 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0ZM4.46 11.54a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 0 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0Z"></path></svg> <svg class="theme-icon theme-icon-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 1.05a.75.75 0 0 1 .14.8 5.63 5.63 0 0 0 7.8 7.08.75.75 0 0 1 .98.93A7.2 7.2 0 1 1 5.4.9a.75.75 0 0 1 .8.15ZM4.78 2.98a5.7 5.7 0 1 0 8.14 7.77 7.14 7.14 0 0 1-8.14-7.77Z"></path></svg> </button> </div> </div> </header><script type="module">document.querySelector(`.theme-toggle`)?.addEventListener(`click`,()=>{let e=(document.documentElement.dataset.theme??`dark`)===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e,document.querySelector(`meta[name="theme-color"]`)?.setAttribute(`content`,e===`light`?`#f6f8fa`:`#070b17`);try{localStorage.setItem(`theme`,e)}catch{}});var e=document.querySelector(`.site-header`),t=window.scrollY,n=0,r=()=>{let r=Math.max(window.scrollY,0),i=r-t;e?.classList.toggle(`is-scrolled`,r>12),r<=12||i<-4?e?.classList.remove(`is-hidden`):i>4&&e?.classList.add(`is-hidden`),t=r,n=0};window.addEventListener(`scroll`,()=>{n||=window.requestAnimationFrame(r)},{passive:!0}),e?.addEventListener(`focusin`,()=>e.classList.remove(`is-hidden`));</script>  <main> <div class="article-layout has-toc"> <article class="article"> <header class="article-header"> <div class="reading-tools"> <p class="eyebrow doc-type-eyebrow" data-type="research">Research</p> <nav class="language-switch" aria-label="Language"> <a lang="en" hreflang="en" href="/blog/cuda-double-buffering/" aria-current="page">English</a> <a lang="zh-CN" hreflang="zh-CN" href="/cn/blog/cuda-double-buffering/">中文</a> </nav> </div> <h1>Shared Memory in CUDA GEMM: Performance of XOR Swizzling and Double Buffering</h1> <p class="article-description">An XOR swizzle removes the extra wavefronts of an FP32 GEMM&#39;s target shared reads, and double buffering with cp.async brings the next K tile into shared memory early. Both aim to keep the FMAs from waiting on shared memory, and both cost registers and residency. Paired timing on an RTX 5070 Laptop made the native 1024³ XOR single-buffered kernel 26.6% slower, and register caps reverse the ranking, so resource configuration is part of the explanation.</p> <div class="tag-row">  <a class="tag" href="/tags/CUDA/">#CUDA</a><a class="tag" href="/tags/GEMM/">#GEMM</a><a class="tag" href="/tags/shared%20memory/">#shared memory</a><a class="tag" href="/tags/async%20pipelining/">#async pipelining</a><a class="tag" href="/tags/performance%20experiments/">#performance experiments</a> </div> <details class="toc toc-inline"> <summary>Contents <span>8 sections</span></summary> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#thread-mapping-for-a-12864-gemm-output-tile">Thread mapping for a 128×64 GEMM output tile</a>  </div>  </li><li> <div class="toc-row"> <a href="#shared-memory-bank-conflicts-before-and-after-the-xor-swizzle">Shared memory bank conflicts before and after the XOR swizzle</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#shared-memory-double-buffering-across-k-tiles">Shared memory double buffering across K tiles</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-inline-2" aria-label="Shared memory double buffering across K tiles: 1 subsections"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-inline-2" hidden> <li><a href="#priming-the-first-register-fragment-in-a-double-buffer">Priming the first register fragment in a double buffer</a></li> </ol> </li><li> <div class="toc-row"> <a href="#zero-padding-pointer-alignment-and-guarded-stores-at-tile-edges">Zero padding, pointer alignment and guarded stores at tile edges</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#gemm-variants-from-plain-single-buffering-to-xor-with-asynchronous-copies">GEMM variants from plain single buffering to XOR with asynchronous copies</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-inline-4" aria-label="GEMM variants from plain single buffering to XOR with asynchronous copies: 2 subsections"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-inline-4" hidden> <li><a href="#asynchronous-copy-instructions-and-register-allocation">Asynchronous copy instructions and register allocation</a></li><li><a href="#excess-shared-memory-wavefronts-and-block-residency-limits">Excess shared memory wavefronts and block residency limits</a></li> </ol> </li><li class="has-sub"> <div class="toc-row"> <a href="#paired-kernel-timings-for-the-four-gemm-implementations">Paired kernel timings for the four GEMM implementations</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-inline-5" aria-label="Paired kernel timings for the four GEMM implementations: 1 subsections"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-inline-5" hidden> <li><a href="#register-caps-reverse-the-timing-order-of-plain-and-xor-layouts">Register caps reverse the timing order of plain and XOR layouts</a></li> </ol> </li><li> <div class="toc-row"> <a href="#double-buffer-timings-for-short-k-and-larger-square-matrices">Double-buffer timings for short K and larger square matrices</a>  </div>  </li><li> <div class="toc-row"> <a href="#limits-of-a-hardware-only-roofline-estimate-for-gemm-design">Limits of a hardware-only Roofline estimate for GEMM design</a>  </div>  </li> </ol> </details> </header> <div class="prose"><p>On a 1024³ FP32 GEMM, an XOR swizzle removed almost all shared-memory bank conflicts and still made the complete kernel slower. With an ordinary row layout for A in shared memory, eight different addresses fall into the same bank. In the historical Nsight Compute capture, a 4-element-group XOR swizzle reduced the target reads’ extra shared wavefronts from 4,194,304 to <strong>0</strong>, the lowest possible value, and the hardware bank-conflict counter from 6,297,071 to 7,399. A later same-process paired confirmation measured the native XOR single-buffered version as <strong>26.6% slower</strong> than raw single buffering at 1024³, with a 95% time-ratio interval of 1.2587–1.2737. A cleaner bank mapping did not make this whole implementation faster.</p>
+<p>This post records that trade-off. The extra wavefronts of the target reads really were removed, but whether the whole kernel became faster also depends on resources and residency. The FP32 GEMM here maps one block to 128×64 outputs, with 128 threads, 8×8 accumulation per thread and K advancing 32 at a time. Between versions, only the shared layout, the number of buffer slots and the copy instructions change. All four implementations handle non-aligned matrices, and everything ran on an RTX 5070 Laptop. The tile here is different from the tile in the <a href="/blog/gemm-reuse-ldst/">data reuse post</a>, so the timings of the two posts are reported separately.</p>
+<p>My experiments here are rough, and this post is not a proper tutorial; it is mostly a record of my own learning by trial and error. To be honest, while putting it back together, I often felt that I had worried too much about details that did not matter. If the post feels dull, please skip to the end and read the question I still cannot answer. I would be grateful for any advice.</p>
+<p>The XOR swizzle and the second buffer slot both try to keep the FMAs from waiting on shared memory, and both carry costs that local metrics do not show. The XOR changes address arithmetic and register allocation, and the second slot doubles the shared memory each block occupies. Whether either change pays off can only be measured on the complete kernel, and only after every version is correct on tails, pointer offsets and grids.</p>
+<h2 id="thread-mapping-for-a-12864-gemm-output-tile">Thread mapping for a 128×64 GEMM output tile</h2>
+<p>The inputs are contiguous row-major <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>A</mi><mo stretchy="false">[</mo><mi>M</mi><mo separator="true">,</mo><mi>K</mi><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">A[M,K]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">A</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.109em;">M</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.0715em;">K</span><span class="mclose">]</span></span></span></span> and <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi><mo stretchy="false">[</mo><mi>K</mi><mo separator="true">,</mo><mi>N</mi><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">B[K,N]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.0502em;">B</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.0715em;">K</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mclose">]</span></span></span></span>, and the output is <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>C</mi><mo stretchy="false">[</mo><mi>M</mi><mo separator="true">,</mo><mi>N</mi><mo stretchy="false">]</mo><mo>=</mo><mi>A</mi><mi>B</mi></mrow><annotation encoding="application/x-tex">C[M,N]=AB</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.0715em;">C</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.109em;">M</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mclose">]</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">A</span><span class="mord mathnormal" style="margin-right:0.0502em;">B</span></span></span></span>. The kernel uses only ordinary FP32 FMAs, without Tensor Cores or TF32. Each K tile needs a 128×32 slice of A and a 32×64 slice of B, 6144 floats or 24 KiB in total. The block’s four warps share both slices, and each thread keeps its 64 partial sums in registers. The threads divide the work like this:</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> warp </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> threadIdx.x </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> lane </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> threadIdx.x </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> mr </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> (warp </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 2</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 64</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> (lane </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> nc </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> (warp </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 2</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 32</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> (lane </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">;</span></span></code></pre>
+<p>Each thread owns <code>[mr:mr+8,nc:nc+8]</code> within the tile. Lanes 0–3 of warp 0 compute the same eight rows and four different groups of eight columns, which together cover an 8×32 output strip, and lanes 4–7 cover the next strip. One warp thus covers 64×32, and four warps in a 2×2 arrangement make up 128×64. For a fixed k, the four threads on the same row need the same eight A elements and different B elements, so A is reused well. The problem lies in how A is stored: if A sits in shared memory at the ordinary index <code>row*32+k</code>, the reads have bank conflicts.</p>
+<h2 id="shared-memory-bank-conflicts-before-and-after-the-xor-swizzle">Shared memory bank conflicts before and after the XOR swizzle</h2>
+<p>For 32-bit accesses, shared memory behaves as 32 banks, and the word address modulo 32 is the bank number. Requests to different banks are served in parallel, while different words in the same bank take several services. When several lanes read the same word, the hardware broadcasts it, so counting conflicts has to separate broadcasts from “same bank”, or it overestimates them (<a href="https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#shared-memory-5-x">CUDA shared memory</a>). For a fixed row offset i within a thread, the address of A is</p>
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mtable rowspacing="0.25em" columnalign="right left" columnspacing="0em"><mtr><mtd><mstyle scriptlevel="0" displaystyle="true"><mi>r</mi></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mn>64</mn><mo stretchy="false">⌊</mo><mi>w</mi><mi>a</mi><mi>r</mi><mi>p</mi><mi mathvariant="normal">/</mi><mn>2</mn><mo stretchy="false">⌋</mo><mo>+</mo><mn>8</mn><mo stretchy="false">⌊</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mi mathvariant="normal">/</mi><mn>4</mn><mo stretchy="false">⌋</mo><mo>+</mo><mi>i</mi><mo separator="true">,</mo></mrow></mstyle></mtd></mtr><mtr><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mi>w</mi><mi>o</mi><mi>r</mi><mi>d</mi></mrow></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mn>32</mn><mi>r</mi><mo>+</mo><mi>k</mi><mo separator="true">,</mo></mrow></mstyle></mtd></mtr><mtr><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mi>b</mi><mi>a</mi><mi>n</mi><mi>k</mi></mrow></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mi>k</mi><mtext> </mtext><mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo><mtext> </mtext><mn>32.</mn></mrow></mstyle></mtd></mtr></mtable><annotation encoding="application/x-tex">\begin{aligned}
+r&#x26;=64\lfloor warp/2\rfloor+8\lfloor lane/4\rfloor+i,\\
+word&#x26;=32r+k,\\
+bank&#x26;=k\bmod32.
+\end{aligned}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:4.2em;vertical-align:-1.85em;"></span><span class="mord"><span class="mtable"><span class="col-align-r"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:2.35em;"><span style="top:-4.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0278em;">r</span></span></span><span style="top:-3.01em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0269em;">w</span><span class="mord mathnormal" style="margin-right:0.0278em;">or</span><span class="mord mathnormal">d</span></span></span><span style="top:-1.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0315em;">bank</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.85em;"><span></span></span></span></span></span><span class="col-align-l"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:2.35em;"><span style="top:-4.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">64</span><span class="mopen">⌊</span><span class="mord mathnormal" style="margin-right:0.0269em;">w</span><span class="mord mathnormal">a</span><span class="mord mathnormal" style="margin-right:0.0278em;">r</span><span class="mord mathnormal">p</span><span class="mord">/2</span><span class="mclose">⌋</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">8</span><span class="mopen">⌊</span><span class="mord mathnormal" style="margin-right:0.0197em;">l</span><span class="mord mathnormal">an</span><span class="mord mathnormal">e</span><span class="mord">/4</span><span class="mclose">⌋</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal">i</span><span class="mpunct">,</span></span></span><span style="top:-3.01em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">32</span><span class="mord mathnormal" style="margin-right:0.0278em;">r</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.0315em;">k</span><span class="mpunct">,</span></span></span><span style="top:-1.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord mathnormal" style="margin-right:0.0315em;">k</span><span class="mspace" style="margin-right:0.0556em;"></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin"><span class="mord"><span class="mord mathrm">mod</span></span></span><span class="mspace" style="margin-right:0.0556em;"></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">32.</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.85em;"><span></span></span></span></span></span></span></span></span></span></span></span>
+<p>All 32 lanes of a warp land in the same bank. Every four adjacent lanes read the same A element, so after removing the broadcast duplicates, eight different words still compete for one bank. The cause is that the row stride of 32 words equals the bank period exactly, so reads across rows always land in the same bank.</p>
+<p>The textbook fix is padding: one extra element per row breaks the period. I also wanted to keep 16-byte copies of four adjacent floats, so I used a permutation on groups of four elements instead. The 32 values of a row form eight groups, and only the positions of the groups move.</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#FF7B72">int</span><span style="color:#D2A8FF"> a_index</span><span style="color:#E6EDF3">(</span><span style="color:#FF7B72">int</span><span style="color:#FFA657"> row</span><span style="color:#E6EDF3">, </span><span style="color:#FF7B72">int</span><span style="color:#FFA657"> col</span><span style="color:#E6EDF3">) {</span></span>
+<span class="line"><span style="color:#FF7B72">    int</span><span style="color:#E6EDF3"> group </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> (col </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">^</span><span style="color:#E6EDF3"> ((row </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">);</span></span>
+<span class="line"><span style="color:#FF7B72">    return</span><span style="color:#E6EDF3"> row </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 32</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> group </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 4</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> col </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span></code></pre>
+<p>Take col=0: rows 0–7 stay in group 0, rows 8–15 move to group 1, rows 16–23 move to group 2, and so on. The starting banks of the eight row groups become 0, 4, 8, …, 28, so the eight addresses spread over eight banks, and the broadcast among four adjacent lanes is kept (Figure 1).</p>
+<p><img alt="Lane-to-bank mapping of warp 0 for the plain row layout and the XOR swizzle" loading="lazy" decoding="async" width="1480" height="700" src="/_astro/bank-model.CYuJR5HD_2frI7I.webp"></p>
+<p><em>Figure 1. Lanes, words and banks of warp 0 for the plain row layout and the XOR swizzle (i = 0, k = 0). w0–w7 are eight different words, each shared by four adjacent lanes through a broadcast. The plain layout puts all eight words in bank 0, and the XOR swizzle spreads them over eight banks.</em></p>
+<p>Within one row, the XOR is a one-to-one permutation of the eight groups, so it never drops or overwrites an element. The four floats inside a group also stay contiguous and can be copied as a unit. The experiment swizzles only A; B keeps its original layout. The producer and the consumer of A must both use <code>a_index</code>; if only the read side changes, the kernel reads a different set of numbers, and the result is no longer a correct GEMM.</p>
+<p>I enumerated all four warps, all 32 values of k and all eight row offsets. In the original layout, up to eight different words share a bank; in the XOR layout, only one does. This conclusion, though, comes from scalar address arithmetic. The compiler may merge several scalar reads into wide instructions, and the shared-memory pipeline may split requests again, so “eight addresses” can’t be read directly as “eight times the time”. SASS and Nsight Compute have to confirm it later.</p>
+<h2 id="shared-memory-double-buffering-across-k-tiles">Shared memory double buffering across K tiles</h2>
+<p>With the layout settled, the next step is advancing along K. Single buffering has one copy of the A and B tiles, and each K tile has to go through the following order before the next one can start.</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="text"><code><span class="line"><span>load K chunk t</span></span>
+<span class="line"><span>block barrier: all inputs written</span></span>
+<span class="line"><span>compute every multiply-add for this chunk</span></span>
+<span class="line"><span>block barrier: all consumers done reading</span></span>
+<span class="line"><span>overwrite the same storage with chunk t+1</span></span></code></pre>
+<p>The first barrier makes sure the data is written before it is read, and the second makes sure it is read before it is overwritten. CUDA doesn’t keep the four warps in lockstep: one warp finishing its computation early doesn’t mean the other warps have finished reading.</p>
+<p>With only one copy of storage, the current computation is still reading that space, so even when the location of the next tile is known, it can’t be written early. A second slot lets tiles t and t+1 coexist briefly. The loop first loads tile 0, then computes from the current slot while preparing the other one. Once the other slot is ready and the current one has been read, the two slots swap roles (Figure 2).</p>
+<p><img alt="Writes, reads and reuse under double buffering; the x-axis is dependency order, not measured time" loading="lazy" decoding="async" width="2079" height="756" src="/_astro/buffer-lifetime.B-W9jhDC_Z2vDMXK.webp"></p>
+<p><em>Figure 2. Slot lifetimes under double buffering. While one slot is being read, copy instructions can write the other. The x-axis is dependency order, not measured time.</em></p>
+<p>The asynchronous version uses <code>cp.async.cg.shared.global</code> to copy data from global memory straight into shared memory, without passing through registers visible to the program. A thread can keep running after issuing a copy and waits only when it needs the result. <code>commit_group</code> gathers the copies this thread has issued into one group, and <code>wait_group 0</code> waits until all of this thread’s earlier groups have completed (<a href="https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async">PTX cp.async semantics</a>). Written as pseudocode, the tile loop of the implementation places the prologue, commits, waits and barriers as follows.</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#FF7B72">if</span><span style="color:#E6EDF3"> (tiles </span><span style="color:#FF7B72">></span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">) {</span></span>
+<span class="line"><span style="color:#D2A8FF">    load_tile</span><span style="color:#E6EDF3">(</span><span style="color:#79C0FF">0</span><span style="color:#E6EDF3">, slot0);</span><span style="color:#8B949E">   // each thread handles its own piece of input</span></span>
+<span class="line"><span style="color:#D2A8FF">    commit_group</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    wait_group_0</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    __syncthreads</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span>
+<span class="line"><span style="color:#FF7B72">for</span><span style="color:#E6EDF3"> (</span><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> t </span><span style="color:#FF7B72">=</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">; t </span><span style="color:#FF7B72">&#x3C;</span><span style="color:#E6EDF3"> tiles; </span><span style="color:#FF7B72">++</span><span style="color:#E6EDF3">t) {</span></span>
+<span class="line"><span style="color:#FF7B72">    if</span><span style="color:#E6EDF3"> (t </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#FF7B72"> &#x3C;</span><span style="color:#E6EDF3"> tiles) {</span></span>
+<span class="line"><span style="color:#D2A8FF">        load_tile</span><span style="color:#E6EDF3">(t </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">, other_slot);</span></span>
+<span class="line"><span style="color:#D2A8FF">        commit_group</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#E6EDF3">    }</span></span>
+<span class="line"><span style="color:#D2A8FF">    compute_tile</span><span style="color:#E6EDF3">(current_slot);</span></span>
+<span class="line"><span style="color:#D2A8FF">    wait_group_0</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    __syncthreads</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    swap</span><span style="color:#E6EDF3">(current_slot, other_slot);</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span></code></pre>
+<p><code>wait_group</code> can’t replace the block barrier. A thread waits only for its own copies; it knows neither whether other threads’ copies have finished nor whether another warp is still reading the old slot. Only after every thread has finished waiting and reached the barrier is the next tile fully written and the current tile fully read (Figure 3). Past the barrier, the next iteration can read the new slot and write a later K tile into the old one.</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="mermaid"><code><span class="line"><span style="color:#E6EDF3">%%{init: {"sequence": {"actorMargin": 16, "width": 100, "height": 44, "boxMargin": 6, "noteMargin": 8, "messageMargin": 26, "mirrorActors": true}}}%%</span></span>
+<span class="line"><span style="color:#FF7B72">sequenceDiagram</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> S0</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> slot 0&#x3C;br/>tile t</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> A</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> warp 0</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> B</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> warp 3</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> S1</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> slot 1&#x3C;br/>tile t </span><span style="color:#E6EDF3">+ 1</span></span>
+<span class="line"><span style="color:#FFA657">    A</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> cp.async writes its part</span></span>
+<span class="line"><span style="color:#FFA657">    B</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> cp.async writes its part</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> A</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">B</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Each commit_group</span></span>
+<span class="line"><span style="color:#FFA657">    S0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">A</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Read tile t, FMA</span></span>
+<span class="line"><span style="color:#FFA657">    S0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">B</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Read tile t, FMA</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> A</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> wait_group 0&#x3C;br/>only its own copies</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> B</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> May still read slot 0,&#x3C;br/>copies may be pending</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S0</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> __syncthreads(): all waited, all read</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S0</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Swap: slot 1 is current, slot 0 takes tile t + 2</span></span></code></pre>
+<p><em>Figure 3. Two warps and two slots in one loop iteration. <code>wait_group 0</code> confirms only the copies of the waiting thread, and warp 3 may still be reading slot 0 while its own copies are still in flight. The slots can swap roles only after <code>__syncthreads()</code>.</em></p>
+<p>If loading and computing overlapped completely, the steady-state time per K tile would fall from <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>T</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">d</mi></mrow></msub><mo>+</mo><msub><mi>T</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">m</mi><mi mathvariant="normal">p</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></msub></mrow><annotation encoding="application/x-tex">T_{\rm load}+T_{\rm compute}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">load</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">compute</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span></span> to close to <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>max</mi><mo>⁡</mo><mo stretchy="false">(</mo><msub><mi>T</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">d</mi></mrow></msub><mo separator="true">,</mo><msub><mi>T</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">m</mi><mi mathvariant="normal">p</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></msub><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">\max(T_{\rm load},T_{\rm compute})</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0361em;vertical-align:-0.2861em;"></span><span class="mop">max</span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">load</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">compute</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mclose">)</span></span></span></span>. This model ignores the load of the first tile, the computation of the last, synchronization and resource contention, so it only shows where the pipeline has an opportunity. With a single K tile there is no steady state at all, and the model can’t explain speed differences in that case.</p>
+<h3 id="priming-the-first-register-fragment-in-a-double-buffer">Priming the first register fragment in a double buffer</h3>
+<p>Once the data is in shared memory, it still has to move into registers. At each k, each thread fetches eight A values and eight B values and updates 64 accumulators. The implementation double-buffers this level too: two sets of register operands take turns, and while one set feeds the FMAs, the next set is already loading. As with the shared-memory loop, this inner loop also has to load the first set beforehand (Figure 4).</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#D2A8FF">load_fragment</span><span style="color:#E6EDF3">(</span><span style="color:#8B949E">/* k */</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">,</span><span style="color:#8B949E"> /* register slot */</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">);</span></span>
+<span class="line"><span style="color:#FF7B72">for</span><span style="color:#E6EDF3"> (</span><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> k </span><span style="color:#FF7B72">=</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">; k </span><span style="color:#FF7B72">&#x3C;</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">; </span><span style="color:#FF7B72">++</span><span style="color:#E6EDF3">k) {</span></span>
+<span class="line"><span style="color:#FF7B72">    int</span><span style="color:#E6EDF3"> cur </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> k </span><span style="color:#FF7B72">&#x26;</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">    if</span><span style="color:#E6EDF3"> (k </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#FF7B72"> &#x3C;</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">) </span><span style="color:#D2A8FF">load_fragment</span><span style="color:#E6EDF3">(k </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">, cur </span><span style="color:#FF7B72">^</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">);</span></span>
+<span class="line"><span style="color:#D2A8FF">    fma_fragment</span><span style="color:#E6EDF3">(cur);</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span></code></pre>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="mermaid"><code><span class="line"><span style="color:#E6EDF3">%%{init: {"sequence": {"actorMargin": 16, "width": 100, "height": 44, "boxMargin": 6, "noteMargin": 8, "messageMargin": 26, "mirrorActors": true}}}%%</span></span>
+<span class="line"><span style="color:#FF7B72">sequenceDiagram</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> S</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> Shared memory&#x3C;br/>current K tile</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> R0</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> Register set 0</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> R1</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> Register set 1</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> F</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> FMA&#x3C;br/>64 accumulators</span></span>
+<span class="line"><span style="color:#FF7B72">    rect</span><span style="color:#A5D6FF"> rgba(60, 140, 220, 0.14)</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Prime set 0 before the loop</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R0</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Prime k = 0</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Round 0 loads k = 1</span></span>
+<span class="line"><span style="color:#FFA657">    R0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Round 0 uses k = 0</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R0</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Round 1 loads k = 2</span></span>
+<span class="line"><span style="color:#FFA657">    R1</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Round 1 uses k = 1</span></span>
+<span class="line"><span style="color:#FF7B72">    end</span></span>
+<span class="line"><span style="color:#FF7B72">    rect</span><span style="color:#A5D6FF"> rgba(230, 80, 60, 0.14)</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Missing prime</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Round 0 loads k = 1</span></span>
+<span class="line"><span style="color:#FFA657">    R0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> Round 0 reads uninitialized set 0</span></span>
+<span class="line"><span style="color:#FF7B72">    end</span></span></code></pre>
+<p><em>Figure 4. The first two rounds of register double buffering. In the upper part, set 0 is loaded before the loop, and round 0 computes with set 0 while loading k = 1 into set 1. In the lower part the prologue is missing, and the FMAs of round 0 read an uninitialized set 0.</em></p>
+<p>If the load before the loop is deleted, the first round fills only set 1 while the FMAs use set 0. Zeroing set 0 is just as wrong, because it always drops the k=0 contribution of the current tile. Unless a prologue across tiles is designed on purpose, every new shared-memory tile has to load its first set again.</p>
+<p>One implementation did make this mistake: its loop was written as “load the next set, compute the current set”, with no prologue. On <code>M=128,N=512,K=64</code>, all 65536 outputs exceeded the error budget, with a maximum absolute error of 0.992814749. Yet every output was finite, the guard regions were intact, and memcheck reported zero errors. An uninitialized operand doesn’t necessarily show up as an illegal memory access, and that is where a numerical reference earns its place. That run also contained other changes, so the error may not come entirely from the missing prologue.</p>
+<p>A more direct input checks for a missing prologue. Let A be 1 only at the first position of each 32-element K tile and 0 elsewhere, with any B. The output then depends only on the contributions at k=0, 32, 64, …, so the test shows directly whether the first term of each tile reached the accumulators. For locating pipeline initialization bugs, a purpose-built input like this is much easier to use than more random samples.</p>
+<h2 id="zero-padding-pointer-alignment-and-guarded-stores-at-tile-edges">Zero padding, pointer alignment and guarded stores at tile edges</h2>
+<p>Once the pipeline is correct, matrix sizes that aren’t multiples of the tile still need handling. At K=33 the second K tile has only one valid k, and at M=129 or N=65 the edge output tiles are only partly valid. The tile computation itself doesn’t change: loads write zeros for invalid elements, and stores check the actual row and column.</p>
+<p>Zero padding is legal for a GEMM, because the extra products are all zero and change no output. Padding doesn’t remove the barriers between cooperating threads, though, and it doesn’t make a 16-byte read acceptable on the grounds that only one of its elements is used. Even when an invalid address doesn’t affect the output, the access itself is still out of bounds.</p>
+<p>So each four-element group first checks its range and actual alignment. When all four elements are in range and the source pointer is 16-byte aligned, the group uses a wide asynchronous copy; otherwise it reads the valid elements one by one and pads the rest with zeros. At K=33 the row stride is 132 bytes, so different rows meet different alignment conditions, and one kernel can mix asynchronous copies with ordinary shared-memory writes.</p>
+<p>Both paths write into the same XOR layout, their regions don’t overlap, and the consumers read only after the asynchronous wait and block barrier at the end of the loop. If the fallback branch still wrote in the plain row layout, aligned matrices would pass the tests while edge elements came out wrong. Range checks, layout and stage protocol therefore have to be reviewed together.</p>
+<p>The grid also has to cover the output correctly. The experiment uses a direct 2D grid of <code>ceil(N/64) × ceil(M/128)</code>. One implementation remapped blocks in groups of eight column tiles:</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="text"><code><span class="line"><span>tile_row = blockIdx.x >> 3</span></span>
+<span class="line"><span>tile_col = blockIdx.y * 8 + (blockIdx.x &#x26; 7)</span></span></code></pre>
+<p>This remap didn’t exclude the extra padding tiles. N=64 needs only one column tile, but the extra column blocks still read B and wrote C, so <code>128×64×64</code> produced 82 memcheck errors, the first being an out-of-bounds 16-byte asynchronous read. A remap may improve cache locality between blocks, but only if it still maps to valid output tiles. The experiment switched to the direct grid and didn’t use the out-of-bounds implementation as a performance baseline.</p>
+<p>Correctness comes before any timing. The four main versions, plus an entry point kept for compatibility with an old interface, passed 240 numerical checks over 12 shapes, including K=0, tails, pointer offsets of 0–3 floats and inputs whose only nonzero term is the first. The reference accumulates term by term in FP64 on the CPU, with an error budget of <code>1e-6 + 16*FLT_EPSILON*sum(abs(Aik*Bkj))</code>. Compute Sanitizer ran memcheck and racecheck 48 times each per version, with zero errors and zero hazards.</p>
+<h2 id="gemm-variants-from-plain-single-buffering-to-xor-with-asynchronous-copies">GEMM variants from plain single buffering to XOR with asynchronous copies</h2>
+<p>The four implementations share the thread mapping, the 8×8 outer product and the register prologue above, and each version differs from the previous one in a single design choice (the shared implementation is in <a href="https://github.com/Murmurwkk/cuda-operators/blob/main/gemm/gemm_pipeline.cuh"><code>gemm/gemm_pipeline.cuh</code></a>).</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Shared layout of A</th>
+<th align="right">Shared slots</th>
+<th>global→shared</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw single</td>
+<td>plain row layout</td>
+<td align="right">1</td>
+<td>synchronous float4, scalar at edges</td>
+</tr>
+<tr>
+<td>swizzle single</td>
+<td>four-element-group XOR</td>
+<td align="right">1</td>
+<td>same</td>
+</tr>
+<tr>
+<td>swizzle double</td>
+<td>four-element-group XOR</td>
+<td align="right">2</td>
+<td>synchronous load into the next slot</td>
+</tr>
+<tr>
+<td>async double</td>
+<td>four-element-group XOR</td>
+<td align="right">2</td>
+<td>cp.async for valid groups, scalar at edges</td>
+</tr>
+</tbody>
+</table></div>
+<p>The four versions change one step at a time along a single path, without searching every combination, so they show only the cost and benefit of each step on that path.</p>
+<h3 id="asynchronous-copy-instructions-and-register-allocation">Asynchronous copy instructions and register allocation</h3>
+<p>First, confirm that the asynchronous copies actually made it into the binary. The PTX of the asynchronous version contains <code>cp.async.cg.shared.global</code>, <code>cp.async.commit_group</code>, <code>cp.async.wait_group 0</code> and <code>bar.sync 0</code>, which become these instructions in the SM120 SASS:</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="text"><code><span class="line"><span>LDGSTS.E.BYPASS.128 ...</span></span>
+<span class="line"><span>LDGDEPBAR</span></span>
+<span class="line"><span>... compute and other instructions ...</span></span>
+<span class="line"><span>DEPBAR.LE SB0, 0x0</span></span></code></pre>
+<p>In the static disassembly, the prologue, loop and branches contain five LDGSTS, two commits and two waits in all. The number of places an instruction appears isn’t the number of times it runs per tile, though, and it says nothing about how many copies the computation hides.</p>
+<p>Each change also altered the registers and shared memory of the compiled kernel.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Version</th>
+<th align="right">Registers/thread</th>
+<th align="right">Shared memory allocated/block</th>
+<th align="right">Spill loads/stores</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw single</td>
+<td align="right">128</td>
+<td align="right">24,576 B</td>
+<td align="right">0 / 0</td>
+</tr>
+<tr>
+<td>swizzle single</td>
+<td align="right">168</td>
+<td align="right">24,576 B</td>
+<td align="right">0 / 0</td>
+</tr>
+<tr>
+<td>swizzle double</td>
+<td align="right">211</td>
+<td align="right">49,152 B</td>
+<td align="right">0 / 0</td>
+</tr>
+<tr>
+<td>async double</td>
+<td align="right">211</td>
+<td align="right">49,152 B</td>
+<td align="right">0 / 0</td>
+</tr>
+</tbody>
+</table></div>
+<p>The XOR made the whole kernel use 40 more registers, which come from changes in the address expressions, live ranges and scheduling together. Two slots then doubled the shared memory, and the register count reached 211. None of the versions spills, but zero spills only means nothing overflows to local memory; the extra registers still affect residency.</p>
+<h3 id="excess-shared-memory-wavefronts-and-block-residency-limits">Excess shared memory wavefronts and block residency limits</h3>
+<p>Nsight Compute captures at 1024³ can be compared directly with the derivation above. The wavefronts and occupancy of the four versions are:</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Version</th>
+<th align="right">Shared wavefronts</th>
+<th align="right">Ideal wavefronts</th>
+<th align="right">Extra wavefronts</th>
+<th align="right">Achieved occupancy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw single</td>
+<td align="right">13,369,344</td>
+<td align="right">9,175,040</td>
+<td align="right">4,194,304</td>
+<td align="right">28.86%</td>
+</tr>
+<tr>
+<td>swizzle single</td>
+<td align="right">7,208,960</td>
+<td align="right">7,208,960</td>
+<td align="right">0</td>
+<td align="right">22.35%</td>
+</tr>
+<tr>
+<td>swizzle double</td>
+<td align="right">7,208,960</td>
+<td align="right">7,208,960</td>
+<td align="right">0</td>
+<td align="right">14.81%</td>
+</tr>
+<tr>
+<td>async double</td>
+<td align="right">7,208,960</td>
+<td align="right">7,208,960</td>
+<td align="right">0</td>
+<td align="right">15.03%</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="Shared service counts and achieved residency of the four implementations" loading="lazy" decoding="async" width="1820" height="740" src="/_astro/ncu-wavefront-occupancy.Bry4_cbe_yCr2F.webp"></p>
+<p><em>Figure 5. The XOR brings wavefronts down to the ideal, and occupancy falls with it.</em></p>
+<p>A wavefront can be thought of as one unit of service in the shared-memory pipeline; even without conflicts, one wide read may need several ideal wavefronts. The extra count is the actual count minus the ideal count, and the ideal count is computed from the real instructions and participating threads. The main reads in the SASS are <code>LDS.128</code>, where each lane reads four floats at once, which doesn’t match the model above of one scalar and eight addresses per read.</p>
+<p>To find where the extra service happens, I exported counts by SASS address from the Source page of the raw version. The extra service is concentrated on 64 <code>LDS.128</code> instructions; for example, <code>LDS.128 R20,[R4]</code> actually executes 131072 times against an ideal of 65536. The differences of the 64 instructions add up to exactly 4194304, the total. So on the real wide instructions the ratio of actual to ideal is only 2, much smaller than the 8 the scalar model predicts.</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="powershell"><code><span class="line"><span style="color:#E6EDF3">ncu </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">import pipeline</span><span style="color:#FF7B72">-</span><span style="color:#E6EDF3">raw.ncu</span><span style="color:#FF7B72">-</span><span style="color:#E6EDF3">rep </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">page source </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">print</span><span style="color:#FF7B72">-</span><span style="color:#E6EDF3">source sass </span><span style="color:#FF7B72">`</span></span>
+<span class="line"><span style="color:#FF7B72">  --</span><span style="color:#E6EDF3">metrics memory_l1_wavefronts_shared</span><span style="color:#FF7B72">,</span><span style="color:#E6EDF3">memory_l1_wavefronts_shared_ideal </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">csv</span></span></code></pre>
+<p>When checking, first select the same template instance, then take differences by SASS address, and finally substitute the lane addresses of the target reads back into the formula. Working in that order shows which instructions the optimization acts on, without falling back on a screenshot of a “fewer conflicts” percentage (<a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute metrics and SourceCounters</a>).</p>
+<p>All three XOR versions bring the extra wavefronts down to zero, and the independent hardware counter <code>l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum</code> also drops from 6297071 for the raw version to 7399 for swizzle single. The remaining 7399 show that the kernel isn’t entirely free of bank conflicts.</p>
+<p>The cost is in the same table. The block limit set by registers falls from 4 to 3 and then 2, the limit set by shared memory falls from 4 to 2, and achieved occupancy falls with them. The layout really did improve, but less resident work is left to hide waits. Total time depends on both effects, and on the other instruction changes each step brought, so only timing can decide.</p>
+<h2 id="paired-kernel-timings-for-the-four-gemm-implementations">Paired kernel timings for the four GEMM implementations</h2>
+<p>Which effect is larger shows up only in the time of the complete kernel. I put the four kernels into one executable, reused the same input and output addresses, and ran them in alternating pairs across several independent processes. The table gives the time ratio of the second version to the first, with a 95% interval. Timing uses CUDA events over batches and excludes allocation, transfers and building the reference; the inputs are reused and L2 isn’t flushed. Before each comparison, the outputs passed checks for finite values, guard regions, sampled FP64 references and a whole-matrix cuBLAS comparison. An A/A row pairs a kernel with itself to check the measurement for bias.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>A → B</th>
+<th align="right">Time ratio B/A</th>
+<th align="right">95% interval</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1024³</td>
+<td>raw single → raw single (A/A)</td>
+<td align="right">1.0004</td>
+<td align="right">0.9950–1.0057</td>
+</tr>
+<tr>
+<td>1024³</td>
+<td>raw single → XOR single</td>
+<td align="right">1.2662</td>
+<td align="right">1.2587–1.2737</td>
+</tr>
+<tr>
+<td>1024³</td>
+<td>XOR single → XOR double</td>
+<td align="right">0.9306</td>
+<td align="right">0.9271–0.9340</td>
+</tr>
+<tr>
+<td>1024³</td>
+<td>XOR double → async double</td>
+<td align="right">0.8267</td>
+<td align="right">0.8222–0.8313</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>raw single → raw single (A/A)</td>
+<td align="right">0.9962</td>
+<td align="right">0.9899–1.0026</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>raw single → XOR single</td>
+<td align="right">1.0557</td>
+<td align="right">1.0488–1.0627</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>XOR single → XOR double</td>
+<td align="right">1.2203</td>
+<td align="right">1.2104–1.2303</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>XOR double → async double</td>
+<td align="right">0.7678</td>
+<td align="right">0.7606–0.7750</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="Paired complete-call time ratios of the four native implementations" loading="lazy" decoding="async" width="1620" height="648" src="/_astro/revision-paired.D4Piv7Do_ZtfIAr.webp"></p>
+<p><em>Figure 6. Each row names A, then B; B/A below 1 means B is faster. Error bars are 95% intervals across independent processes, not the range of single launches.</em></p>
+<p>Both A/A ratios are within 1±2%, so the paired measurement itself shows no clear bias. XOR single buffering is slower at both sizes. Adding a second synchronous slot cuts the time at 1024³ by about 7% but adds about 22% at 2048³. Asynchronous copies beat synchronous double buffering at both sizes, cutting the time by about 17% and 23%. Each comparison is between complete implementations, so multiplying adjacent ratios doesn’t give the result of pairing raw and async directly.</p>
+<p>The GPU clocks weren’t locked during the experiment, a query at the time found a software power limit active, and the records can’t recover the frequency at which each kernel ran. These ratios therefore say which complete implementation is faster, not which mechanism makes it so. The register comparison below tests a narrower hypothesis: whether the XOR slowdown has to do with registers.</p>
+<h3 id="register-caps-reverse-the-timing-order-of-plain-and-xor-layouts">Register caps reverse the timing order of plain and XOR layouts</h3>
+<p>The XOR version uses 40 more registers and has lower residency, so does capping the register count change the ranking of the two layouts? The first attempt built the whole file with <code>-maxrregcount=128</code>, and raw still used 128 registers while XOR still used 168. The kernels’ existing <code>__launch_bounds__</code> annotations kept the option from constraining them, so that build doesn’t count as an equal-register test. I then made derived headers that replace the launch bounds annotations with <code>__maxnreg__(128)</code> or <code>__maxnreg__(168)</code>, with the kernel bodies unchanged; the build fails outright if allocation exceeds the cap (<a href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html">register qualifiers and their interactions</a>). The results at 1024³ are:</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Build configuration</th>
+<th align="right">Actual registers raw / XOR</th>
+<th align="right">Median time raw / XOR (ms)</th>
+<th align="right">XOR/raw time ratio</th>
+<th align="right">95% interval</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Original launch bounds</td>
+<td align="right">128 / 168</td>
+<td align="right">0.6211 / 0.7879</td>
+<td align="right">1.2662</td>
+<td align="right">1.2587–1.2737</td>
+</tr>
+<tr>
+<td>Derived maxnreg 128</td>
+<td align="right">124 / 128</td>
+<td align="right">0.7030 / 0.6898</td>
+<td align="right">0.9811</td>
+<td align="right">0.9722–0.9902</td>
+</tr>
+<tr>
+<td>Derived maxnreg 168</td>
+<td align="right">167 / 168</td>
+<td align="right">0.7897 / 0.6496</td>
+<td align="right">0.8210</td>
+<td align="right">0.8169–0.8252</td>
+</tr>
+</tbody>
+</table></div>
+<p>The A/A controls of both derived configurations are also within ±2%. Every kernel in the table uses 24,576 B of static shared memory, and none spills. The absolute times are each configuration’s own medians, and different configurations weren’t paired with each other, so only the XOR/raw ratio within one configuration can be compared.</p>
+<p>Under both caps the original ranking reverses, and in the 168-register configuration XOR takes about 18% less time. This shows that the time is sensitive to compilation and resource configuration. It doesn’t show that the XOR itself became faster, or that the original deficit came entirely from occupancy. In the 168-register configuration, raw’s registers also went from 128 to 167. Both sides changed, and swapping the annotations may change instruction scheduling and live ranges as well as register allocation. The same cap doesn’t guarantee the same register count, no spills doesn’t prove the generated instructions are the same, and the zero-extra-wavefront capture wasn’t repeated on these capped binaries. The results support counting register and resource effects as part of the explanation, but the exact cause at the cycle level is still undetermined.</p>
+<h2 id="double-buffer-timings-for-short-k-and-larger-square-matrices">Double-buffer timings for short K and larger square matrices</h2>
+<p>The paired timings cover only two square sizes. A separate warmed-up benchmark measured more shapes to see when double buffering and asynchronous copies help. Each configuration ran three rounds of 30 batches, and the central value is the median of the three round medians. Nsight Compute served only to explain memory access; none of the timings come from its replay.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th align="right">M=N=K</th>
+<th align="right">raw single / ms</th>
+<th align="right">swizzle single / ms</th>
+<th align="right">swizzle double / ms</th>
+<th align="right">async double / ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="right">512</td>
+<td align="right">0.07244</td>
+<td align="right">0.06988</td>
+<td align="right">0.06890</td>
+<td align="right">0.05080</td>
+</tr>
+<tr>
+<td align="right">1024</td>
+<td align="right">0.30379</td>
+<td align="right">0.36307</td>
+<td align="right">0.33876</td>
+<td align="right">0.29852</td>
+</tr>
+<tr>
+<td align="right">2048</td>
+<td align="right">2.33407</td>
+<td align="right">2.47729</td>
+<td align="right">2.82787</td>
+<td align="right">2.25238</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="Times of the four layouts and load methods on square matrices under the same compute mapping" loading="lazy" decoding="async" width="1332" height="1512" src="/_astro/pipeline-ablation.BEu2hRpB_Z16HRAX.webp"></p>
+<p><em>Figure 7. The four implementations at three square sizes.</em></p>
+<p>In this benchmark, XOR single buffering at 1024³ is slower as well, by about 19.5%. The three rounds of raw ranged over 0.30325–0.30822 ms and those of swizzle over 0.36302–0.36312 ms, without overlap. The second slot helps at 1024³ but raises the time at 2048³ from 2.47729 ms to 2.82787 ms, in the same direction as the paired timings. The second slot provides room to load early, and it also takes a second share of shared memory.</p>
+<p>With asynchronous copies, 2048³ drops to 2.25238 ms, about 20.4% below synchronous double buffering with the same layout but only about 3.5% below the original raw single buffering at 2.33407 ms. The first comparison measures the change in copy mechanism and the second the overall design, and the two should be read separately.</p>
+<p>Short K checks whether every change was wrongly credited to pipeline overlap. <code>128×64×32</code> has a single output tile and a single K tile, so there is nothing to prefetch. Here async takes 11.78 µs and raw 12.54 µs; that small gap only shows that the copy path and the compiled schedule changed as a whole, and it can’t count as evidence of overlap across tiles. At K=64 the two versions take 12.71 and 12.66 µs, and their three-round ranges overlap.</p>
+<p>Once pageable host-memory transfers and synchronization are included, the microsecond kernel differences become even smaller relative to the total wait (Figure 8). The end-to-end times in the figure exclude allocation, compilation and handle creation, and shouldn’t be compared with repeated calls whose inputs already sit on the GPU.</p>
+<p><img alt="Device time and time including the host round trip for small shapes" loading="lazy" decoding="async" width="1404" height="864" src="/_astro/pipeline-small.DraleJFV_ZClMtn.webp"></p>
+<p><em>Figure 8. Device time and time including the host round trip for small shapes. Left: aligned 128×64×32 input; right: 129×65×33 input offset by one float. Blue bars count device execution only; orange bars also include pageable upload, download and synchronization.</em></p>
+<p>Eight more shapes test whether this tile suits other matrix shapes. These speed ratios come from a separate batch of measurements, each relative to raw single buffering on the same shape (Figure 9).</p>
+<p><img alt="Relative performance on skinny and short-K matrices" loading="lazy" decoding="async" width="1404" height="1007" src="/_astro/shape-map.Bye2q7WX_Z1F1JnL.webp"></p>
+<p><em>Figure 9. Relative speed by shape.</em></p>
+<p><code>8192×64×128</code> fills the output tiles exactly, and raw and async take 38.822 and 34.453 µs. Swapping M and N leaves only 64 valid output rows, so each 128-row tile is half empty, and the times become 39.771 and 39.395 µs. The two shapes have the same FLOP count, but the tile mapping no longer fits after the swap. <code>512×512×16</code> has no steady-state pipeline either, so the change from 14.448 µs to 12.855 µs can’t be explained as overlap across K tiles.</p>
+<p>At 4096³ the central value is 23.958 ms for raw and 24.898 ms for async, with three-round ranges of 22.838–28.531 ms and 22.793–32.870 ms. The spread is larger than the gap of about 4% between the central values, so the data doesn’t show that async is slower. The async median is below synchronous double buffering with the same layout (31.950 ms), but 4096³ had no paired confirmation, so this doesn’t show that the XOR-plus-async design beats the plain layout either.</p>
+<h2 id="limits-of-a-hardware-only-roofline-estimate-for-gemm-design">Limits of a hardware-only Roofline estimate for GEMM design</h2>
+<p>Looking back, my main lesson is that trying techniques on an operator without first modeling it, for example with a roofline model, does not help much. At this point I did try to build a roofline model and work through the math. However, the relationships I derived were very complicated, and small changes in a few parameter values made the arithmetic intensity change dramatically.</p>
+<p>So I would really appreciate it if any reader could point me in the right direction. For a given operator, can its limiting factor only be judged from experience, or by running a baseline kernel and reading the Nsight results? And does deriving formulas from basic hardware parameters have real practical value in operator design?</p>
+<details class="references">
+<summary>References</summary>
+<ol>
+<li><a href="https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#shared-memory-5-x">CUDA shared memory</a></li>
+<li><a href="https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async">PTX cp.async semantics</a></li>
+<li><a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute metrics and SourceCounters</a></li>
+<li><a href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html">Register qualifiers and their interactions</a></li>
+<li><a href="https://github.com/Murmurwkk/cuda-operators">Murmurwkk/cuda-operators</a></li>
+<li><a href="https://github.com/Murmurwkk/cuda-operators/blob/main/gemm/gemm_pipeline.cuh"><code>gemm/gemm_pipeline.cuh</code> (Murmurwkk/cuda-operators, main)</a></li>
+</ol>
+</details></div> </article> <aside class="toc toc-side" aria-label="Contents"> <p class="toc-title">Contents</p> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#thread-mapping-for-a-12864-gemm-output-tile">Thread mapping for a 128×64 GEMM output tile</a>  </div>  </li><li> <div class="toc-row"> <a href="#shared-memory-bank-conflicts-before-and-after-the-xor-swizzle">Shared memory bank conflicts before and after the XOR swizzle</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#shared-memory-double-buffering-across-k-tiles">Shared memory double buffering across K tiles</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-side-2" aria-label="Shared memory double buffering across K tiles: 1 subsections"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-side-2" hidden> <li><a href="#priming-the-first-register-fragment-in-a-double-buffer">Priming the first register fragment in a double buffer</a></li> </ol> </li><li> <div class="toc-row"> <a href="#zero-padding-pointer-alignment-and-guarded-stores-at-tile-edges">Zero padding, pointer alignment and guarded stores at tile edges</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#gemm-variants-from-plain-single-buffering-to-xor-with-asynchronous-copies">GEMM variants from plain single buffering to XOR with asynchronous copies</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-side-4" aria-label="GEMM variants from plain single buffering to XOR with asynchronous copies: 2 subsections"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-side-4" hidden> <li><a href="#asynchronous-copy-instructions-and-register-allocation">Asynchronous copy instructions and register allocation</a></li><li><a href="#excess-shared-memory-wavefronts-and-block-residency-limits">Excess shared memory wavefronts and block residency limits</a></li> </ol> </li><li class="has-sub"> <div class="toc-row"> <a href="#paired-kernel-timings-for-the-four-gemm-implementations">Paired kernel timings for the four GEMM implementations</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-side-5" aria-label="Paired kernel timings for the four GEMM implementations: 1 subsections"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-side-5" hidden> <li><a href="#register-caps-reverse-the-timing-order-of-plain-and-xor-layouts">Register caps reverse the timing order of plain and XOR layouts</a></li> </ol> </li><li> <div class="toc-row"> <a href="#double-buffer-timings-for-short-k-and-larger-square-matrices">Double-buffer timings for short K and larger square matrices</a>  </div>  </li><li> <div class="toc-row"> <a href="#limits-of-a-hardware-only-roofline-estimate-for-gemm-design">Limits of a hardware-only Roofline estimate for GEMM design</a>  </div>  </li> </ol> </aside> </div> </main> <footer> <div class="shell footer-inner"> <span>© 2026 MUR</span> <a href="/rss.xml">RSS</a> </div> </footer> <button class="back-to-top" type="button" aria-label="Back to top" hidden> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2 3.4 7.8a.75.75 0 0 0 1.06 1.06L7.25 6.07v6.68a.75.75 0 0 0 1.5 0V6.07l2.79 2.79A.75.75 0 1 0 12.6 7.8L8 3.2Z"></path></svg> </button> <div id="translation-tip" role="tooltip" lang="zh-CN" hidden></div><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.iE2xYpyv.js"></script> </body> </html><script type="module">function e(e,t){let n=e.querySelector(`:scope > .toc-row > .toc-toggle`),r=e.querySelector(`:scope > .toc-sub`);n&&r&&(n.setAttribute(`aria-expanded`,String(t)),r.hidden=!t)}function t(t){t.parentElement?.querySelectorAll(`:scope > li.has-sub`).forEach(n=>e(n,n===t))}document.querySelectorAll(`.toc-toggle`).forEach(n=>{n.addEventListener(`click`,()=>{let r=n.closest(`li`);n.getAttribute(`aria-expanded`)===`true`?e(r,!1):t(r)})}),document.querySelectorAll(`.toc li.has-sub > .toc-row > a`).forEach(e=>{e.addEventListener(`click`,n=>{let r=e.closest(`li`);r.querySelector(`:scope > .toc-sub`)?.hasAttribute(`hidden`)&&e.closest(`.toc-inline`)&&n.preventDefault(),t(r)})}),document.querySelectorAll(`.toc-inline a`).forEach(e=>{e.addEventListener(`click`,t=>{t.defaultPrevented||e.closest(`details`)?.removeAttribute(`open`)})});var n=[...document.querySelectorAll(`.toc-side .toc-list > li > .toc-row > a`)],r=[...document.querySelectorAll(`.toc-side a`)],i=r.map(e=>({link:e,target:document.getElementById(decodeURIComponent(e.hash.slice(1)))})).filter(e=>!!e.target).sort((e,t)=>e.target.compareDocumentPosition(t.target)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);function a(){let e=window.innerHeight*.3,t;for(let{link:n,target:r}of i)if(r.getBoundingClientRect().top<=e)t=n;else break;let a=t?.closest(`.toc-list > li`)?.querySelector(`:scope > .toc-row > a`);r.forEach(e=>{e===a||e===t&&!n.includes(e)?e.setAttribute(`aria-current`,`location`):e.removeAttribute(`aria-current`)})}if(i.length){let e=0;window.addEventListener(`scroll`,()=>{e||=window.requestAnimationFrame(()=>{a(),e=0})},{passive:!0}),a()}</script>

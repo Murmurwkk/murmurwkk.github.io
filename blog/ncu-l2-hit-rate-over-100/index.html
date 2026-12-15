@@ -1,0 +1,229 @@
+<!DOCTYPE html><html lang="en" data-theme="dark"> <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><meta name="generator" content="Astro v7.4.14"><meta name="description" content="Two attention profiles reported L2 hit rates above 100%. I followed the discrepancy from the raw reports to the hit and total counters, then checked how the GB206 backend schedules their collection."><!-- noai/noimageai and the W3C TDM reservation (with /.well-known/tdmrep.json)
+         state that the text and images may not be mined or used to train AI. --><meta name="robots" content="noai, noimageai"><meta name="tdm-reservation" content="1"><!-- Which build served this page: channel, commit and branch. Not shown on the page. --><meta name="build" content="live edc3543 (release)"><meta name="theme-color" content="#070b17"><meta property="og:type" content="website"><meta property="og:title" content="Out-of-Range L2 Hit Rates in Nsight Compute: Raw Counters and Profiling Passes"><meta property="og:description" content="Two attention profiles reported L2 hit rates above 100%. I followed the discrepancy from the raw reports to the hit and total counters, then checked how the GB206 backend schedules their collection."><meta property="og:url" content="https://murmurwkk.github.io/blog/ncu-l2-hit-rate-over-100/"><link rel="canonical" href="https://murmurwkk.github.io/blog/ncu-l2-hit-rate-over-100/"><link rel="alternate" hreflang="en" href="https://murmurwkk.github.io/blog/ncu-l2-hit-rate-over-100/"><link rel="alternate" hreflang="zh-CN" href="https://murmurwkk.github.io/cn/blog/ncu-l2-hit-rate-over-100/"><!-- The header brand font is needed for the first paint; fetch it with the CSS. --><link rel="preload" href="/_astro/explora-latin.FLpWl7dG.woff2" as="font" type="font/woff2" crossorigin><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="alternate" type="application/rss+xml" title="Murmurwkk" href="/rss.xml"><title>Out-of-Range L2 Hit Rates in Nsight Compute: Raw Counters and Profiling Passes</title><script>
+      // GitHub Pages cannot send a frame-ancestors header. A page loaded inside
+      // another site's frame hides itself and asks to open as the top page.
+      if (window.top !== window.self) {
+        document.documentElement.style.visibility = 'hidden';
+        try { window.top.location.replace(window.location.href); } catch {}
+      }
+    </script><script>
+      // A saved choice from the theme button wins; otherwise follow the system.
+      (() => {
+        let saved = null;
+        try { saved = localStorage.getItem('theme'); } catch {}
+        const system = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        const theme = saved === 'light' || saved === 'dark' ? saved : system;
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f6f8fa' : '#070b17');
+      })();
+    </script><link rel="stylesheet" href="/_astro/BaseLayout.DE-VHP7a.css"></head> <body id="top" class="reading-page" style="--site-background-image: url(/background.webp); --site-background-image-small: url(/background-small.webp)">  <header class="site-header" lang="en"> <div class="shell header-top"> <a class="brand" href="/" aria-label="Murmurwkk home"> <span class="brand-mark"><img src="/_astro/brand-icon.BmGDVjnH.webp" alt="" width="36" height="36"></span> <span class="brand-copy" lang="en"><strong>Murmurwkk</strong><small>AI Systems Lab</small></span> </a> <nav class="profile-tabs" aria-label="Main"> <a href="/" aria-label="Overview"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0ZM3.5 7.25h9a.75.75 0 0 1 0 1.5h-9a.75.75 0 0 1 0-1.5ZM8 3a.75.75 0 0 1 .75.75v8.5a.75.75 0 0 1-1.5 0v-8.5A.75.75 0 0 1 8 3Z"></path></svg>   <span>Overview</span>  </a><a href="/blog/" aria-label="Blog" aria-current="page">  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.75A.75.75 0 0 1 .75 1h4.5C6.35 1 7.35 1.42 8 2.1A3.76 3.76 0 0 1 10.75 1h4.5a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75h-4.5c-.8 0-1.54.31-2.1.87a.92.92 0 0 1-1.3 0A2.97 2.97 0 0 0 5.25 14H.75a.75.75 0 0 1-.75-.75V1.75Zm1.5.75v10h3.75c.73 0 1.41.17 2 .48V3.63A2.24 2.24 0 0 0 5.25 2.5H1.5Zm7.25 1.13v9.35a4.46 4.46 0 0 1 2-.48h3.75v-10h-3.75a2.24 2.24 0 0 0-2 1.13Z"></path></svg>  <span>Blog</span>  </a><a href="/about/" aria-label="About">   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 5.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm-5.5 11c0-1.73 2.44-2.75 5.5-2.75s5.5 1.02 5.5 2.75v.25a.75.75 0 0 1-1.5 0V13c0-.43-1.33-1.25-4-1.25S4 12.57 4 13v.25a.75.75 0 0 1-1.5 0V13Z"></path></svg> <span>About</span>  </a> </nav> <div class="header-actions"> <a class="header-github-link header-zhihu-link" href="https://www.zhihu.com/people/murmurmur-38" target="_blank" rel="noreferrer" aria-label="Zhihu profile"> <strong class="zhihu-mark" aria-hidden="true">知</strong> <span>Zhihu</span> <span aria-hidden="true">↗</span> </a> <a class="header-github-link" href="https://github.com/Murmurwkk" target="_blank" rel="noreferrer" aria-label="GitHub profile"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.64 0 8.13c0 3.59 2.29 6.64 5.47 7.71.4.08.55-.17.55-.39 0-.19-.01-.83-.01-1.51-2.01.38-2.53-.5-2.69-.96-.09-.23-.48-.96-.82-1.15-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.83.72 1.23 1.87.88 2.33.67.07-.53.28-.88.51-1.08-1.78-.21-3.64-.91-3.64-4.02 0-.89.31-1.62.82-2.19-.08-.2-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.5 7.5 0 0 1 8 3.91a7.4 7.4 0 0 1 2 .27c1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.96.08 2.16.51.57.82 1.3.82 2.19 0 3.12-1.87 3.81-3.65 4.02.29.25.54.74.54 1.5 0 1.08-.01 1.95-.01 2.22 0 .22.15.47.55.39A8.13 8.13 0 0 0 16 8.13C16 3.64 12.42 0 8 0Z"></path></svg> <span>GitHub</span> <span aria-hidden="true">↗</span> </a> <button class="theme-toggle" type="button" aria-label="Switch between light and dark theme"> <svg class="theme-icon theme-icon-sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.25A3.25 3.25 0 1 0 8 4.75a3.25 3.25 0 0 0 0 6.5ZM8 .5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 .5Zm0 12.5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 13ZM.5 8a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 .5 8Zm12.5 0a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 13 8ZM2.7 2.7a.75.75 0 0 1 1.06 0l.7.7A.75.75 0 0 1 3.4 4.46l-.7-.7a.75.75 0 0 1 0-1.06Zm8.84 8.84a.75.75 0 0 1 1.06 0l.7.7a.75.75 0 0 1-1.06 1.06l-.7-.7a.75.75 0 0 1 0-1.06ZM13.3 2.7a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 1 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0ZM4.46 11.54a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 0 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0Z"></path></svg> <svg class="theme-icon theme-icon-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 1.05a.75.75 0 0 1 .14.8 5.63 5.63 0 0 0 7.8 7.08.75.75 0 0 1 .98.93A7.2 7.2 0 1 1 5.4.9a.75.75 0 0 1 .8.15ZM4.78 2.98a5.7 5.7 0 1 0 8.14 7.77 7.14 7.14 0 0 1-8.14-7.77Z"></path></svg> </button> </div> </div> </header><script type="module">document.querySelector(`.theme-toggle`)?.addEventListener(`click`,()=>{let e=(document.documentElement.dataset.theme??`dark`)===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e,document.querySelector(`meta[name="theme-color"]`)?.setAttribute(`content`,e===`light`?`#f6f8fa`:`#070b17`);try{localStorage.setItem(`theme`,e)}catch{}});var e=document.querySelector(`.site-header`),t=window.scrollY,n=0,r=()=>{let r=Math.max(window.scrollY,0),i=r-t;e?.classList.toggle(`is-scrolled`,r>12),r<=12||i<-4?e?.classList.remove(`is-hidden`):i>4&&e?.classList.add(`is-hidden`),t=r,n=0};window.addEventListener(`scroll`,()=>{n||=window.requestAnimationFrame(r)},{passive:!0}),e?.addEventListener(`focusin`,()=>e.classList.remove(`is-hidden`));</script>  <main> <div class="article-layout has-toc"> <article class="article"> <header class="article-header"> <div class="reading-tools"> <p class="eyebrow doc-type-eyebrow" data-type="research">Research</p> <nav class="language-switch" aria-label="Language"> <a lang="en" hreflang="en" href="/blog/ncu-l2-hit-rate-over-100/" aria-current="page">English</a> <a lang="zh-CN" hreflang="zh-CN" href="/cn/blog/ncu-l2-hit-rate-over-100/">中文</a> </nav> </div> <h1>Out-of-Range L2 Hit Rates in Nsight Compute: Raw Counters and Profiling Passes</h1> <p class="article-description">Two attention profiles reported L2 hit rates above 100%. I followed the discrepancy from the raw reports to the hit and total counters, then checked how the GB206 backend schedules their collection.</p> <div class="tag-row">  <a class="tag" href="/tags/CUDA/">#CUDA</a><a class="tag" href="/tags/Nsight%20Compute/">#Nsight Compute</a><a class="tag" href="/tags/L2%20cache/">#L2 cache</a><a class="tag" href="/tags/performance%20measurement/">#performance measurement</a> </div> <details class="toc toc-inline"> <summary>Contents <span>5 sections</span></summary> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#out-of-range-l2-hit-rates-in-the-original-ncu-reports">Out-of-range L2 hit rates in the original NCU reports</a>  </div>  </li><li> <div class="toc-row"> <a href="#l2-hit-sectors-exceed-total-lookup-sectors">L2 hit sectors exceed total lookup sectors</a>  </div>  </li><li> <div class="toc-row"> <a href="#gb206-counter-scheduling-and-replay-passes-on-the-gpu">GB206 counter scheduling and replay passes on the GPU</a>  </div>  </li><li> <div class="toc-row"> <a href="#out-of-range-readings-persist-with-512-thread-blocks">Out-of-range readings persist with 512 thread blocks</a>  </div>  </li><li> <div class="toc-row"> <a href="#limits-of-repeated-sampling-and-the-unresolved-pass-to-pass-discrepancy">Limits of repeated sampling and the unresolved pass-to-pass discrepancy</a>  </div>  </li> </ol> </details> </header> <div class="prose"><p>Nsight Compute said the L2 cache on my GPU had hit on <strong>about 102% of lookups</strong> during a softmax kernel. A second attention kernel came in at about 101%. Both programs returned correct outputs, and the profiler exited normally. I wanted to know where the extra hits entered the calculation. The captures came from the <a href="/blog/kv-cache-scheduling/">INT8 KV-cache experiment</a> and the <a href="/blog/online-softmax/">online-softmax experiment</a>.</p>
+<p>I kept the original reports, collected two diagnostic batches of 60 reports each, and queried the counter backend shipped with the same Nsight Compute release. Two observations narrowed the search.</p>
+<ul>
+<li>In captures that saved the underlying counts and showed the anomaly, the raw hit count exceeds the raw total count. The reported percentage agrees with 100 × hits / total.</li>
+<li>For this GPU, the backend places the hit count and the total count in separate isolated passes, even when both counts are requested together.</li>
+</ul>
+<p>Which run-to-run activity makes the two counts disagree is still an open question.</p>
+<h2 id="out-of-range-l2-hit-rates-in-the-original-ncu-reports">Out-of-range L2 hit rates in the original NCU reports</h2>
+<p>I read the original <code>.ncu-rep</code> files through NVIDIA’s Python Report Interface, before my export code or plotting script had touched them. The native hit rates in both reports were already above 100%. The CSV export only rounded their last digits, so the export, unit conversion and plotting steps are not the cause.</p>
+<p>The GPU was an RTX 5070 Laptop GPU with the GB206 chip and compute capability <code>sm_120</code>, and the software was CUDA 13.1 with Nsight Compute 2026.2.1. Both reports used application replay. In application replay, Nsight Compute runs the whole application once for each pass and collects a different group of counters in each pass. The captures set <code>--cache-control none</code> and <code>--clock-control none</code>, so the caches were not flushed between passes and the GPU clocks were not locked, and the application warmed up 20 times. The two diagnostic batches later in this post kept these settings and ran serially from plans fixed before collection, without changes to the display, driver or power settings.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Original case</th>
+<th>Captured kernel</th>
+<th align="right">Native hit rate in report (%)</th>
+<th align="right">Grid / block</th>
+<th align="right">Profiled duration</th>
+<th align="right">Replay passes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KV, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>H</mi><mo>=</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">H=8</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0813em;">H</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span></span></span></span>, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mn>4096</mn></mrow><annotation encoding="application/x-tex">N=4096</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">4096</span></span></span></span>, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mo>=</mo><mn>64</mn></mrow><annotation encoding="application/x-tex">d=64</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">64</span></span></span></span>, simple INT8 path</td>
+<td>In-place softmax</td>
+<td align="right">101.83719193427932</td>
+<td align="right">8 / 256</td>
+<td align="right">5.408 µs</td>
+<td align="right">3</td>
+</tr>
+<tr>
+<td>Online, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>M</mi><mo>=</mo><mn>128</mn></mrow><annotation encoding="application/x-tex">M=128</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">M</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">128</span></span></span></span>, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mn>2048</mn></mrow><annotation encoding="application/x-tex">N=2048</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">2048</span></span></span></span>, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mo>=</mo><mn>64</mn></mrow><annotation encoding="application/x-tex">d=64</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">64</span></span></span></span>, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>B</mi><mi>q</mi></msub><mo>=</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">B_q=1</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0502em;">B</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0502em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">q</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span></span></span></span></td>
+<td>Fused attention</td>
+<td align="right">101.12263785909248</td>
+<td align="right">128 / 128</td>
+<td align="right">249.216 µs</td>
+<td align="right">3</td>
+</tr>
+</tbody>
+</table></div>
+<p>One kernel ran for about 5 µs and the other for nearly 250 µs. A kernel is commonly said to need about 20 µs to reach a steady state. The longer kernel ran far beyond that and still went out of range, so a short kernel cannot explain both samples. These durations describe the profiled captures only, and the performance comparisons use separate uninstrumented timing.</p>
+<p>The softmax writes its result in place, so I also checked the order of kernel calls under application replay. If a second pass read the probabilities written by the first pass as its scores, its input would change. The KV entry point, however, recomputes the scores with QK before every softmax and PV, and the online entry point reads the same fixed Q, K and V in every pass. Neither path reads back the previous pass’s probabilities as input.</p>
+<h2 id="l2-hit-sectors-exceed-total-lookup-sectors">L2 hit sectors exceed total lookup sectors</h2>
+<p>An NVIDIA engineer gave the definition of the global L2 hit rate on the developer forum. With both its numerator and its denominator saved, the reported percentage can be recomputed term by term.</p>
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>r</mi><mo>=</mo><mn>100</mn><mfrac><mtext mathvariant="monospace">lts__t_sectors_lookup_hit.avg</mtext><mtext mathvariant="monospace">lts__t_sectors.avg</mtext></mfrac><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">r=100\frac{\texttt{lts\_\_t\_sectors\_lookup\_hit.avg}}
+{\texttt{lts\_\_t\_sectors.avg}}.</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.0278em;">r</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.1963em;vertical-align:-0.9082em;"></span><span class="mord">100</span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.2881em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord text"><span class="mord texttt">lts__t_sectors.avg</span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord text"><span class="mord texttt">lts__t_sectors_lookup_hit.avg</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.9082em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord">.</span></span></span></span></span>
+<p>L2 counts memory in 32-byte sectors. The ratio counts every global L2 sector lookup, whether the request comes from the L1TEX units of the SMs or from another unit. When the profiler collects the numerator and the denominator in different replay passes, the two counts can come from different executions. Activity from other engines on the GPU can also change counters on shared resources (<a href="https://forums.developer.nvidia.com/t/l2-hit-rate-more-than-100/244570">NVIDIA’s explanation</a>).</p>
+<p>The original reports record only that the application was replayed three times. They saved neither of the two counts, nor which pass collected each one. The first diagnostic batch, Stage 1, therefore kept the old binary, the inputs, the complete entry point and the 20 warm-ups, and changed only the metric requests. It added the global hit, miss and total counts H, M and T as <code>.sum</code> and <code>.avg</code>, plus the same counts restricted to L1TEX requests. All three are sector counts, and the table below uses the global <code>.sum</code> values.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Capture</th>
+<th align="right">H: hits</th>
+<th align="right">M: misses</th>
+<th align="right">T: total</th>
+<th align="right">100H/T</th>
+<th align="right">Native hit rate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stage 1 job 19, online, global</td>
+<td align="right">1,424,040</td>
+<td align="right">14</td>
+<td align="right">1,383,018</td>
+<td align="right">102.966121916%</td>
+<td align="right">102.966122%</td>
+</tr>
+<tr>
+<td>Stage 1 job 53, KV softmax, global</td>
+<td align="right">13,742</td>
+<td align="right">0</td>
+<td align="right">13,614</td>
+<td align="right">100.940208609%</td>
+<td align="right">100.940209%</td>
+</tr>
+</tbody>
+</table></div>
+<p>Substituting the global <code>.sum</code> values gives a 100H/T that agrees with the native hit rate to the rounding of the export, and the <code>.avg</code> counts give the same ratio. In the first row there are <strong>41,022 more hits than total lookups</strong>. If the numerator and the denominator came from the same set of lookups, the hits could at most equal the total. The question is therefore which execution each of the two counts came from.</p>
+<p>With H+M as the denominator, the first row gives 99.999017% and the second gives exactly 100%. Because H and M are non-negative, this formula always stays between 0 and 100%, but it never compares H with the separately collected T, so it hides the inconsistency. Restricting the counts to L1TEX requests narrows down the traffic, yet the counts still have to be checked against one and the same set of lookups. A value between 0 and 100% does not show that a capture is accurate.</p>
+<h2 id="gb206-counter-scheduling-and-replay-passes-on-the-gpu">GB206 counter scheduling and replay passes on the GPU</h2>
+<p>Stage 1 crossed six metric configurations with the two original cases, giving 12 combinations. It went through the 12 combinations five times, in a new random order each time, and captured every combination in a fresh process, for 60 reports in total. The KV entry point captures three kernels and the online entry point captures one, so Stage 1 produced 120 kernel records. The five captures of a combination are repeats for locating the problem and do not estimate how often the anomaly occurs.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Configuration</th>
+<th>Requested metrics</th>
+<th align="right">Actual application replay passes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Original</td>
+<td>The 11 metric names of the old reports, with the default extra suffixes</td>
+<td align="right">3</td>
+</tr>
+<tr>
+<td>No extra suffixes</td>
+<td>The same list, with extra suffixes turned off</td>
+<td align="right">3</td>
+</tr>
+<tr>
+<td>Pct only</td>
+<td>Only the native global hit rate</td>
+<td align="right">3</td>
+</tr>
+<tr>
+<td>Global H/M/T</td>
+<td>The native hit rate and the global H, M and T</td>
+<td align="right">4</td>
+</tr>
+<tr>
+<td>Tex</td>
+<td>H, M and T restricted to L1TEX requests</td>
+<td align="right">4</td>
+</tr>
+<tr>
+<td>Combined</td>
+<td>Both kinds of counts and the native hit rate</td>
+<td align="right">4</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="Native L2 hit rate of the two original workloads under five metric configurations, with all five captures of every cell shown." loading="lazy" decoding="async" width="1980" height="827" src="/_astro/stage1-native-hit-rate.CYp1vLET_Z1AJb75.webp"></p>
+<p><em>Figure 1. Each point is one independent capture, and the five points of a combination are offset slightly sideways so that they do not overlap. The dashed line marks 100%, and red points lie above it. The Tex configuration requests only counts restricted to L1TEX, without the native global hit rate, so it is not in the figure.</em></p>
+<p>When the online case requested only the percentage, four of five captures exceeded 100%. One capture with extra suffixes turned off reached about 121%, but that configuration did not request H, M and T, so its component counts cannot be recovered. In these data, requesting fewer metrics neither made the collection single-pass nor removed the anomaly. When all five captures of a combination stay in range, that only shows that those five captures stayed in range.</p>
+<p>A derived metric depends on several raw counters, so requesting a single derived metric can still need several passes. To check this for this GPU, I used the <code>nvperf_host.dll</code> that ships with Nsight Compute 2026.2.1 and queried the virtual chip <code>gb206</code> through the PerfWorks host API. Each query put all raw dependencies of one request into a single pass group, asked for isolated collection and let the backend decide how many passes it needed.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Request</th>
+<th align="right">Raw dependencies</th>
+<th align="right">Isolated passes scheduled by the backend</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H</td>
+<td align="right">1</td>
+<td align="right">1</td>
+</tr>
+<tr>
+<td>T</td>
+<td align="right">1</td>
+<td align="right">1</td>
+</tr>
+<tr>
+<td>H + T</td>
+<td align="right">2</td>
+<td align="right">2</td>
+</tr>
+<tr>
+<td>H + M + T</td>
+<td align="right">3</td>
+<td align="right">3</td>
+</tr>
+<tr>
+<td>Native hit rate</td>
+<td align="right">2, exactly the dependencies of H and T</td>
+<td align="right">2</td>
+</tr>
+</tbody>
+</table></div>
+<p>I submitted H and T together, and the backend still split them across two passes. The query ran offline, without a CUDA driver, a device context or information on which counters the physical GPU had available. The table therefore shows only how this version of the backend schedules collection for GB206.</p>
+<p>The two passes planned by the backend and the three passes of the real capture belong to different levels. The real captures that requested only the percentage were replayed three times, but the current report interface does not say which pass collected each dependency. The reports list zero profiler warm-up passes. The total number of passes alone cannot show what the extra pass did, and the extra pass should not be read as a warm-up or as a state restoration.</p>
+<h2 id="out-of-range-readings-persist-with-512-thread-blocks">Out-of-range readings persist with 512 thread blocks</h2>
+<p>The original KV case had only eight thread blocks. Another explanation was that this gives the GPU too little work, so other activity weighs more heavily in the counts. If so, the anomaly should disappear once the grid of the same softmax grows. To test this, Stage 2 moved the softmax into a separate program, fixed <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mn>4096</mn></mrow><annotation encoding="application/x-tex">N=4096</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">4096</span></span></span></span> and swept the number of attention heads <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>H</mi></mrow><annotation encoding="application/x-tex">H</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0813em;">H</span></span></span></span> over 8, 36, 144 and 512. Each head was still handled by one CUDA thread block (CTA).</p>
+<p>Before profiling, I checked that the separate program runs the same machine code. After removing addresses and encoding comments and normalizing whitespace, the old and new softmax have the same <strong>504 SASS instructions</strong>, one for one. The main sweep plus one boundary case (<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>H</mi><mo>=</mo><mn>3</mn></mrow><annotation encoding="application/x-tex">H=3</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0813em;">H</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">3</span></span></span></span>, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mn>257</mn></mrow><annotation encoding="application/x-tex">N=257</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">257</span></span></span></span>) produced seven outputs in six processes, and all of them passed four checks: an independent FP64 reference, the probability sums, the input bit patterns and the boundary guards. During the formal captures, every replay also recorded a fingerprint of the GPU input and checked the output.</p>
+<p>Stage 2 used three metric configurations, pct-only, global and tex, with five captures per combination, for 60 reports in total. All 220 application starts caused by replay passed the input, output and guard checks.</p>
+<p><img alt="Separate softmax program swept over H = 8, 36, 144 and 512, with five captures for each configuration that requests the native hit rate." loading="lazy" decoding="async" width="1584" height="827" src="/_astro/stage2-native-hit-rate.C2vFtKmm_Tmqw3.webp"></p>
+<p><em>Figure 2. Each head is handled by one thread block, so the number of heads is also the grid size. Each point comes from one profiled capture, and only the two configurations that request the native global hit rate are shown.</em></p>
+<p>Out-of-range values appeared again at 144 and at 512 blocks. At 512 blocks the profiled softmax ran for about 46–65 µs, far beyond the steady-state duration of about 20 µs, and some captures still read above 100%.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Diagnostic observation</th>
+<th align="right">Native hit rate (%)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stage 1, online, extra suffixes off, one capture</td>
+<td align="right">120.544593</td>
+</tr>
+<tr>
+<td>Stage 2, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>H</mi><mo>=</mo><mn>144</mn></mrow><annotation encoding="application/x-tex">H=144</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0813em;">H</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">144</span></span></span></span>, global counts</td>
+<td align="right">102.049219</td>
+</tr>
+<tr>
+<td>Stage 2, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>H</mi><mo>=</mo><mn>512</mn></mrow><annotation encoding="application/x-tex">H=512</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0813em;">H</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">512</span></span></span></span>, global counts</td>
+<td align="right">100.553587</td>
+</tr>
+<tr>
+<td>Stage 2, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>H</mi><mo>=</mo><mn>512</mn></mrow><annotation encoding="application/x-tex">H=512</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0813em;">H</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">512</span></span></span></span>, percentage only</td>
+<td align="right">100.926544</td>
+</tr>
+</tbody>
+</table></div>
+<p>Stage 2 changes more than one factor. More heads mean more work, a larger data footprint and a longer run. Before the softmax, the separate program restores the logits with a device-to-device copy and copies the input back to the host for checking, so its cache history differs from the original entry point, which runs QK right before the softmax. Some reports of the separate program measured global L2 hit rates of about 70% to 80%. Because the two programs enter the softmax with different cache states, these readings cannot replace the readings near 100% from the original program, and they do not show that the cache behavior of the original operator became worse.</p>
+<h2 id="limits-of-repeated-sampling-and-the-unresolved-pass-to-pass-discrepancy">Limits of repeated sampling and the unresolved pass-to-pass discrepancy</h2>
+<p>Repetition reduces random error, but it cannot repair a mismatch between the counts. For random errors that are unbiased under stable conditions, more independent repeats reduce the uncertainty of the mean, and for slow drift between runs, the timing experiments on this blog use interleaved pairs, A/A calibration and confirmation in independent processes. Here the question is instead whether the numerator and the denominator describe the same lookups. Averaging several values above 100% down to 99% does not recover the hit rate of one consistent set of lookups.</p>
+<p>The native reports are already out of range, the anomalous reports that saved the components have H > T, and the reported percentage is exactly 100H/T. All of this can be checked directly. The kernels pass their correctness checks, and a separate program with the same softmax SASS shows the anomaly again. Further evidence comes from the scheduling. The GB206 backend of the same version places H and T in different isolated passes, and real captures that requested only the percentage still used three replay passes. This evidence supports the explanation that the percentage combines counts from different executions.</p>
+<p>The <a href="/blog/kv-cache-scheduling/">KV-cache</a> and <a href="/blog/online-softmax/">online-softmax</a> posts keep the two original values as recorded and mark them invalid. Their independent numerical checks and their paired timings without the profiler remain valid. What is invalid is any use of these percentages to estimate miss counts or DRAM traffic. For future cache analysis, I will first save the matching raw counts, their units, the actual number of replay passes and the spread across repeats, and only then decide whether the data can support a conclusion. A percentage within range needs the same check. <a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#range-and-precision">NVIDIA Profiling Guide, range and precision</a></p>
+<p>Which activity changed the counts between passes is still unclear. Other GPU engines, the cache state, the collection boundary and the tool itself are all possible contributors, and the current data cannot tell them apart. What I need most is the mapping from each raw counter to its pass in a real report, which would make further investigation possible.</p>
+<details class="references">
+<summary>References</summary>
+<ol>
+<li><a href="https://forums.developer.nvidia.com/t/l2-hit-rate-more-than-100/244570">NVIDIA’s explanation</a></li>
+<li><a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#range-and-precision">NVIDIA Profiling Guide, range and precision</a></li>
+</ol>
+</details></div> </article> <aside class="toc toc-side" aria-label="Contents"> <p class="toc-title">Contents</p> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#out-of-range-l2-hit-rates-in-the-original-ncu-reports">Out-of-range L2 hit rates in the original NCU reports</a>  </div>  </li><li> <div class="toc-row"> <a href="#l2-hit-sectors-exceed-total-lookup-sectors">L2 hit sectors exceed total lookup sectors</a>  </div>  </li><li> <div class="toc-row"> <a href="#gb206-counter-scheduling-and-replay-passes-on-the-gpu">GB206 counter scheduling and replay passes on the GPU</a>  </div>  </li><li> <div class="toc-row"> <a href="#out-of-range-readings-persist-with-512-thread-blocks">Out-of-range readings persist with 512 thread blocks</a>  </div>  </li><li> <div class="toc-row"> <a href="#limits-of-repeated-sampling-and-the-unresolved-pass-to-pass-discrepancy">Limits of repeated sampling and the unresolved pass-to-pass discrepancy</a>  </div>  </li> </ol> </aside> </div> </main> <footer> <div class="shell footer-inner"> <span>© 2026 MUR</span> <a href="/rss.xml">RSS</a> </div> </footer> <button class="back-to-top" type="button" aria-label="Back to top" hidden> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2 3.4 7.8a.75.75 0 0 0 1.06 1.06L7.25 6.07v6.68a.75.75 0 0 0 1.5 0V6.07l2.79 2.79A.75.75 0 1 0 12.6 7.8L8 3.2Z"></path></svg> </button> <div id="translation-tip" role="tooltip" lang="zh-CN" hidden></div><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.iE2xYpyv.js"></script> </body> </html><script type="module">function e(e,t){let n=e.querySelector(`:scope > .toc-row > .toc-toggle`),r=e.querySelector(`:scope > .toc-sub`);n&&r&&(n.setAttribute(`aria-expanded`,String(t)),r.hidden=!t)}function t(t){t.parentElement?.querySelectorAll(`:scope > li.has-sub`).forEach(n=>e(n,n===t))}document.querySelectorAll(`.toc-toggle`).forEach(n=>{n.addEventListener(`click`,()=>{let r=n.closest(`li`);n.getAttribute(`aria-expanded`)===`true`?e(r,!1):t(r)})}),document.querySelectorAll(`.toc li.has-sub > .toc-row > a`).forEach(e=>{e.addEventListener(`click`,n=>{let r=e.closest(`li`);r.querySelector(`:scope > .toc-sub`)?.hasAttribute(`hidden`)&&e.closest(`.toc-inline`)&&n.preventDefault(),t(r)})}),document.querySelectorAll(`.toc-inline a`).forEach(e=>{e.addEventListener(`click`,t=>{t.defaultPrevented||e.closest(`details`)?.removeAttribute(`open`)})});var n=[...document.querySelectorAll(`.toc-side .toc-list > li > .toc-row > a`)],r=[...document.querySelectorAll(`.toc-side a`)],i=r.map(e=>({link:e,target:document.getElementById(decodeURIComponent(e.hash.slice(1)))})).filter(e=>!!e.target).sort((e,t)=>e.target.compareDocumentPosition(t.target)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);function a(){let e=window.innerHeight*.3,t;for(let{link:n,target:r}of i)if(r.getBoundingClientRect().top<=e)t=n;else break;let a=t?.closest(`.toc-list > li`)?.querySelector(`:scope > .toc-row > a`);r.forEach(e=>{e===a||e===t&&!n.includes(e)?e.setAttribute(`aria-current`,`location`):e.removeAttribute(`aria-current`)})}if(i.length){let e=0;window.addEventListener(`scroll`,()=>{e||=window.requestAnimationFrame(()=>{a(),e=0})},{passive:!0}),a()}</script>

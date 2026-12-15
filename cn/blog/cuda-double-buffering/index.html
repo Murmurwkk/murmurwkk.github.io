@@ -1,0 +1,427 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="dark"> <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><meta name="generator" content="Astro v7.4.14"><meta name="description" content="XOR 重排让 FP32 GEMM 的目标共享内存读取不再有额外 wavefront，双缓冲和 cp.async 让下一个 K 块提前进入共享内存，两种改动都想让 FMA 少等共享内存，却都要付出寄存器和驻留上的代价。本文可以说是笔者“梦开始的地方”，但很不幸的是那时的结果很粗糙，还望大家海涵。把结论先放在这里：要先搞清算子的瓶颈再上解决方案，算子优化不是套用方法就能提高性能的算法题。"><!-- noai/noimageai and the W3C TDM reservation (with /.well-known/tdmrep.json)
+         state that the text and images may not be mined or used to train AI. --><meta name="robots" content="noai, noimageai"><meta name="tdm-reservation" content="1"><!-- Which build served this page: channel, commit and branch. Not shown on the page. --><meta name="build" content="live edc3543 (release)"><meta name="theme-color" content="#070b17"><meta property="og:type" content="website"><meta property="og:title" content="CUDA GEMM 的共享内存优化：XOR 重排与双缓冲的性能比较"><meta property="og:description" content="XOR 重排让 FP32 GEMM 的目标共享内存读取不再有额外 wavefront，双缓冲和 cp.async 让下一个 K 块提前进入共享内存，两种改动都想让 FMA 少等共享内存，却都要付出寄存器和驻留上的代价。本文可以说是笔者“梦开始的地方”，但很不幸的是那时的结果很粗糙，还望大家海涵。把结论先放在这里：要先搞清算子的瓶颈再上解决方案，算子优化不是套用方法就能提高性能的算法题。"><meta property="og:url" content="https://murmurwkk.github.io/cn/blog/cuda-double-buffering/"><link rel="canonical" href="https://murmurwkk.github.io/cn/blog/cuda-double-buffering/"><link rel="alternate" hreflang="en" href="https://murmurwkk.github.io/blog/cuda-double-buffering/"><link rel="alternate" hreflang="zh-CN" href="https://murmurwkk.github.io/cn/blog/cuda-double-buffering/"><!-- The header brand font is needed for the first paint; fetch it with the CSS. --><link rel="preload" href="/_astro/explora-latin.FLpWl7dG.woff2" as="font" type="font/woff2" crossorigin><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="alternate" type="application/rss+xml" title="Murmurwkk" href="/rss.xml"><title>CUDA GEMM 的共享内存优化：XOR 重排与双缓冲的性能比较</title><script>
+      // GitHub Pages cannot send a frame-ancestors header. A page loaded inside
+      // another site's frame hides itself and asks to open as the top page.
+      if (window.top !== window.self) {
+        document.documentElement.style.visibility = 'hidden';
+        try { window.top.location.replace(window.location.href); } catch {}
+      }
+    </script><script>
+      // A saved choice from the theme button wins; otherwise follow the system.
+      (() => {
+        let saved = null;
+        try { saved = localStorage.getItem('theme'); } catch {}
+        const system = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        const theme = saved === 'light' || saved === 'dark' ? saved : system;
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f6f8fa' : '#070b17');
+      })();
+    </script><link rel="stylesheet" href="/_astro/BaseLayout.DE-VHP7a.css"></head> <body id="top" class="reading-page" style="--site-background-image: url(/background.webp); --site-background-image-small: url(/background-small.webp)">  <header class="site-header" lang="en"> <div class="shell header-top"> <a class="brand" href="/" aria-label="Murmurwkk home"> <span class="brand-mark"><img src="/_astro/brand-icon.BmGDVjnH.webp" alt="" width="36" height="36"></span> <span class="brand-copy" lang="en"><strong>Murmurwkk</strong><small>AI Systems Lab</small></span> </a> <nav class="profile-tabs" aria-label="Main"> <a href="/" aria-label="Overview"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0ZM3.5 7.25h9a.75.75 0 0 1 0 1.5h-9a.75.75 0 0 1 0-1.5ZM8 3a.75.75 0 0 1 .75.75v8.5a.75.75 0 0 1-1.5 0v-8.5A.75.75 0 0 1 8 3Z"></path></svg>   <span>Overview</span>  </a><a href="/cn/blog/" aria-label="Blog" aria-current="page">  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 1.75A.75.75 0 0 1 .75 1h4.5C6.35 1 7.35 1.42 8 2.1A3.76 3.76 0 0 1 10.75 1h4.5a.75.75 0 0 1 .75.75v11.5a.75.75 0 0 1-.75.75h-4.5c-.8 0-1.54.31-2.1.87a.92.92 0 0 1-1.3 0A2.97 2.97 0 0 0 5.25 14H.75a.75.75 0 0 1-.75-.75V1.75Zm1.5.75v10h3.75c.73 0 1.41.17 2 .48V3.63A2.24 2.24 0 0 0 5.25 2.5H1.5Zm7.25 1.13v9.35a4.46 4.46 0 0 1 2-.48h3.75v-10h-3.75a2.24 2.24 0 0 0-2 1.13Z"></path></svg>  <span>Blog</span>  </a><a href="/about/" aria-label="About">   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 5.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm-5.5 11c0-1.73 2.44-2.75 5.5-2.75s5.5 1.02 5.5 2.75v.25a.75.75 0 0 1-1.5 0V13c0-.43-1.33-1.25-4-1.25S4 12.57 4 13v.25a.75.75 0 0 1-1.5 0V13Z"></path></svg> <span>About</span>  </a> </nav> <div class="header-actions"> <a class="header-github-link header-zhihu-link" href="https://www.zhihu.com/people/murmurmur-38" target="_blank" rel="noreferrer" aria-label="Zhihu profile"> <strong class="zhihu-mark" aria-hidden="true">知</strong> <span>Zhihu</span> <span aria-hidden="true">↗</span> </a> <a class="header-github-link" href="https://github.com/Murmurwkk" target="_blank" rel="noreferrer" aria-label="GitHub profile"> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.64 0 8.13c0 3.59 2.29 6.64 5.47 7.71.4.08.55-.17.55-.39 0-.19-.01-.83-.01-1.51-2.01.38-2.53-.5-2.69-.96-.09-.23-.48-.96-.82-1.15-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.83.72 1.23 1.87.88 2.33.67.07-.53.28-.88.51-1.08-1.78-.21-3.64-.91-3.64-4.02 0-.89.31-1.62.82-2.19-.08-.2-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.5 7.5 0 0 1 8 3.91a7.4 7.4 0 0 1 2 .27c1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.96.08 2.16.51.57.82 1.3.82 2.19 0 3.12-1.87 3.81-3.65 4.02.29.25.54.74.54 1.5 0 1.08-.01 1.95-.01 2.22 0 .22.15.47.55.39A8.13 8.13 0 0 0 16 8.13C16 3.64 12.42 0 8 0Z"></path></svg> <span>GitHub</span> <span aria-hidden="true">↗</span> </a> <button class="theme-toggle" type="button" aria-label="Switch between light and dark theme"> <svg class="theme-icon theme-icon-sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.25A3.25 3.25 0 1 0 8 4.75a3.25 3.25 0 0 0 0 6.5ZM8 .5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 .5Zm0 12.5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1A.75.75 0 0 1 8 13ZM.5 8a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 .5 8Zm12.5 0a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 13 8ZM2.7 2.7a.75.75 0 0 1 1.06 0l.7.7A.75.75 0 0 1 3.4 4.46l-.7-.7a.75.75 0 0 1 0-1.06Zm8.84 8.84a.75.75 0 0 1 1.06 0l.7.7a.75.75 0 0 1-1.06 1.06l-.7-.7a.75.75 0 0 1 0-1.06ZM13.3 2.7a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 1 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0ZM4.46 11.54a.75.75 0 0 1 0 1.06l-.7.7a.75.75 0 0 1-1.06-1.06l.7-.7a.75.75 0 0 1 1.06 0Z"></path></svg> <svg class="theme-icon theme-icon-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 1.05a.75.75 0 0 1 .14.8 5.63 5.63 0 0 0 7.8 7.08.75.75 0 0 1 .98.93A7.2 7.2 0 1 1 5.4.9a.75.75 0 0 1 .8.15ZM4.78 2.98a5.7 5.7 0 1 0 8.14 7.77 7.14 7.14 0 0 1-8.14-7.77Z"></path></svg> </button> </div> </div> </header><script type="module">document.querySelector(`.theme-toggle`)?.addEventListener(`click`,()=>{let e=(document.documentElement.dataset.theme??`dark`)===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e,document.querySelector(`meta[name="theme-color"]`)?.setAttribute(`content`,e===`light`?`#f6f8fa`:`#070b17`);try{localStorage.setItem(`theme`,e)}catch{}});var e=document.querySelector(`.site-header`),t=window.scrollY,n=0,r=()=>{let r=Math.max(window.scrollY,0),i=r-t;e?.classList.toggle(`is-scrolled`,r>12),r<=12||i<-4?e?.classList.remove(`is-hidden`):i>4&&e?.classList.add(`is-hidden`),t=r,n=0};window.addEventListener(`scroll`,()=>{n||=window.requestAnimationFrame(r)},{passive:!0}),e?.addEventListener(`focusin`,()=>e.classList.remove(`is-hidden`));</script>  <main> <div class="article-layout has-toc"> <article class="article"> <header class="article-header"> <div class="reading-tools"> <p class="eyebrow doc-type-eyebrow" data-type="research">研究文章</p> <nav class="language-switch" aria-label="阅读语言"> <a lang="en" hreflang="en" href="/blog/cuda-double-buffering/">English</a> <a lang="zh-CN" hreflang="zh-CN" href="/cn/blog/cuda-double-buffering/" aria-current="page">中文</a> </nav> </div> <h1>CUDA GEMM 的共享内存优化：XOR 重排与双缓冲的性能比较</h1> <p class="article-description">XOR 重排让 FP32 GEMM 的目标共享内存读取不再有额外 wavefront，双缓冲和 cp.async 让下一个 K 块提前进入共享内存，两种改动都想让 FMA 少等共享内存，却都要付出寄存器和驻留上的代价。本文可以说是笔者“梦开始的地方”，但很不幸的是那时的结果很粗糙，还望大家海涵。把结论先放在这里：要先搞清算子的瓶颈再上解决方案，算子优化不是套用方法就能提高性能的算法题。</p> <div class="tag-row">  <a class="tag" href="/cn/tags/CUDA/">#CUDA</a><a class="tag" href="/cn/tags/GEMM/">#GEMM</a><a class="tag" href="/cn/tags/shared%20memory/">#shared memory</a><a class="tag" href="/cn/tags/async%20pipelining/">#async pipelining</a><a class="tag" href="/cn/tags/performance%20experiments/">#performance experiments</a> </div> <details class="toc toc-inline"> <summary>目录 <span>8 节</span></summary> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#128-个线程对-12864-gemm-输出-tile-的分工">128 个线程对 128×64 GEMM 输出 tile 的分工</a>  </div>  </li><li> <div class="toc-row"> <a href="#xor-重排前后的共享内存-bank-冲突">XOR 重排前后的共享内存 bank 冲突</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#跨-k-块的共享内存双缓冲">跨 K 块的共享内存双缓冲</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-inline-2" aria-label="跨 K 块的共享内存双缓冲：1 个小节"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-inline-2" hidden> <li><a href="#寄存器双缓冲的首组预装">寄存器双缓冲的首组预装</a></li> </ol> </li><li> <div class="toc-row"> <a href="#非整块边缘的补零指针对齐与带保护的写回">非整块边缘的补零、指针对齐与带保护的写回</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#从普通单缓冲到-xor-布局加异步拷贝的-gemm-变体">从普通单缓冲到 XOR 布局加异步拷贝的 GEMM 变体</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-inline-4" aria-label="从普通单缓冲到 XOR 布局加异步拷贝的 GEMM 变体：2 个小节"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-inline-4" hidden> <li><a href="#异步拷贝指令与寄存器分配">异步拷贝指令与寄存器分配</a></li><li><a href="#额外的共享内存-wavefront-与-block-驻留上限">额外的共享内存 wavefront 与 block 驻留上限</a></li> </ol> </li><li class="has-sub"> <div class="toc-row"> <a href="#四种-gemm-实现的配对-kernel-计时">四种 GEMM 实现的配对 kernel 计时</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-inline-5" aria-label="四种 GEMM 实现的配对 kernel 计时：1 个小节"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-inline-5" hidden> <li><a href="#寄存器上限让普通布局与-xor-布局的耗时顺序翻转">寄存器上限让普通布局与 XOR 布局的耗时顺序翻转</a></li> </ol> </li><li> <div class="toc-row"> <a href="#短-k-与更大方阵上的双缓冲耗时">短 K 与更大方阵上的双缓冲耗时</a>  </div>  </li><li> <div class="toc-row"> <a href="#只靠硬件参数的-roofline-估计在-gemm-设计中的局限">只靠硬件参数的 Roofline 估计在 GEMM 设计中的局限</a>  </div>  </li> </ol> </details> </header> <div class="prose"><p>一个 GEMM 通过使用XOR swizzle 几乎消除了所有共享内存的 bank 冲突，整个 kernel 却变慢了。历史 Nsight Compute 采集显示，按 4 个元素一组做 XOR 重排之后目标读取的额外 shared wavefront 从 4,194,304 降到 <strong>0</strong>，硬件 bank 冲突计数从 6,297,071 降到 7,399。后来在同一进程内做的配对确认却测得原生的 XOR 单缓冲版本在 1024³ 上比 raw 单缓冲<strong>慢 26.6%</strong>，时间比的 95% 区间为 1.2587–1.2737，可见 bank 映射更干净，并不保证完整的实现更快，读取的额外 wavefront 确实消失了，整个 kernel 是否变快还要看寄存器、共享内存和驻留，文章记录的正是这种取舍。实验中的 FP32 GEMM 让每个 block 负责 128×64 个输出，128 个线程，每个线程累加 8×8 个元素，K 方向每次推进 32，版本之间的差异仅为共享内存布局、缓冲槽数和拷贝指令。XOR 重排和第二个缓冲槽都想让 FMA 少等共享内存，也都要付出局部指标看不到的代价，XOR 改变了地址计算和寄存器分配，第二个槽让每个 block 占用的共享内存翻倍。</p>
+<h2 id="128-个线程对-12864-gemm-输出-tile-的分工">128 个线程对 128×64 GEMM 输出 tile 的分工</h2>
+<p>输入是连续行主序的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>A</mi><mo stretchy="false">[</mo><mi>M</mi><mo separator="true">,</mo><mi>K</mi><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">A[M,K]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">A</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.109em;">M</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.0715em;">K</span><span class="mclose">]</span></span></span></span> 和 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi><mo stretchy="false">[</mo><mi>K</mi><mo separator="true">,</mo><mi>N</mi><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">B[K,N]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.0502em;">B</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.0715em;">K</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mclose">]</span></span></span></span>，输出为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>C</mi><mo stretchy="false">[</mo><mi>M</mi><mo separator="true">,</mo><mi>N</mi><mo stretchy="false">]</mo><mo>=</mo><mi>A</mi><mi>B</mi></mrow><annotation encoding="application/x-tex">C[M,N]=AB</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.0715em;">C</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.109em;">M</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.109em;">N</span><span class="mclose">]</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">A</span><span class="mord mathnormal" style="margin-right:0.0502em;">B</span></span></span></span>。kernel 只用普通的 FP32 FMA。每个 K 块要用到 A 的 128×32 切片和 B 的 32×64 切片，两块合计 6144 个 float，占 24 KiB。block 里的四个 warp 共同复用这两块切片，每个线程把自己的 64 个部分和留在寄存器里。线程的分工如下。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> warp </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> threadIdx.x </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> lane </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> threadIdx.x </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> mr </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> (warp </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 2</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 64</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> (lane </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> nc </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> (warp </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 2</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 32</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> (lane </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">;</span></span></code></pre>
+<p>每个线程负责 tile 内的 <code>[mr:mr+8,nc:nc+8]</code>。warp 0 的 lane 0–3 计算相同的八行和四组不同的八列，合起来覆盖一条 8×32 的输出带，lane 4–7 覆盖下一条。这样一个 warp 覆盖 64×32，四个 warp 按 2×2 排列正好拼成 128×64。固定 k 时，同一行上的四个线程需要同一组八个 A 元素和不同的 B 元素，A 的复用很好。问题出在 A 的存放方式上，如果 A 在共享内存里按普通下标 <code>row*32+k</code> 存放，读取就会发生 bank 冲突。</p>
+<h2 id="xor-重排前后的共享内存-bank-冲突">XOR 重排前后的共享内存 bank 冲突</h2>
+<p>共享内存在 32 位访问下可以看作 32 个 bank，字地址对 32 取模就是 bank 号。不同 bank 的请求可以并行服务，同一个 bank 里的不同字要分几次服务。几个 lane 读同一个字时硬件会广播，所以数冲突时要把广播和“同一 bank”分开，否则会高估冲突的次数（<a href="https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#shared-memory-5-x">CUDA 共享内存说明</a>）。固定线程内的行偏移 i，A 的地址为</p>
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mtable rowspacing="0.25em" columnalign="right left" columnspacing="0em"><mtr><mtd><mstyle scriptlevel="0" displaystyle="true"><mi>r</mi></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mn>64</mn><mo stretchy="false">⌊</mo><mi>w</mi><mi>a</mi><mi>r</mi><mi>p</mi><mi mathvariant="normal">/</mi><mn>2</mn><mo stretchy="false">⌋</mo><mo>+</mo><mn>8</mn><mo stretchy="false">⌊</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mi mathvariant="normal">/</mi><mn>4</mn><mo stretchy="false">⌋</mo><mo>+</mo><mi>i</mi><mo separator="true">,</mo></mrow></mstyle></mtd></mtr><mtr><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mi>w</mi><mi>o</mi><mi>r</mi><mi>d</mi></mrow></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mn>32</mn><mi>r</mi><mo>+</mo><mi>k</mi><mo separator="true">,</mo></mrow></mstyle></mtd></mtr><mtr><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mi>b</mi><mi>a</mi><mi>n</mi><mi>k</mi></mrow></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mi>k</mi><mtext> </mtext><mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo><mtext> </mtext><mn>32.</mn></mrow></mstyle></mtd></mtr></mtable><annotation encoding="application/x-tex">\begin{aligned}
+r&#x26;=64\lfloor warp/2\rfloor+8\lfloor lane/4\rfloor+i,\\
+word&#x26;=32r+k,\\
+bank&#x26;=k\bmod32.
+\end{aligned}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:4.2em;vertical-align:-1.85em;"></span><span class="mord"><span class="mtable"><span class="col-align-r"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:2.35em;"><span style="top:-4.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0278em;">r</span></span></span><span style="top:-3.01em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0269em;">w</span><span class="mord mathnormal" style="margin-right:0.0278em;">or</span><span class="mord mathnormal">d</span></span></span><span style="top:-1.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0315em;">bank</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.85em;"><span></span></span></span></span></span><span class="col-align-l"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:2.35em;"><span style="top:-4.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">64</span><span class="mopen">⌊</span><span class="mord mathnormal" style="margin-right:0.0269em;">w</span><span class="mord mathnormal">a</span><span class="mord mathnormal" style="margin-right:0.0278em;">r</span><span class="mord mathnormal">p</span><span class="mord">/2</span><span class="mclose">⌋</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">8</span><span class="mopen">⌊</span><span class="mord mathnormal" style="margin-right:0.0197em;">l</span><span class="mord mathnormal">an</span><span class="mord mathnormal">e</span><span class="mord">/4</span><span class="mclose">⌋</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal">i</span><span class="mpunct">,</span></span></span><span style="top:-3.01em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">32</span><span class="mord mathnormal" style="margin-right:0.0278em;">r</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.0315em;">k</span><span class="mpunct">,</span></span></span><span style="top:-1.51em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord mathnormal" style="margin-right:0.0315em;">k</span><span class="mspace" style="margin-right:0.0556em;"></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin"><span class="mord"><span class="mord mathrm">mod</span></span></span><span class="mspace" style="margin-right:0.0556em;"></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">32.</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.85em;"><span></span></span></span></span></span></span></span></span></span></span></span>
+<p>一个 warp 的 32 个 lane 全部落在同一个 bank 上。每四个相邻 lane 读同一个 A 元素，去掉广播的重复以后，仍有八个不同的字争用一个 bank。原因在于行距 32 个字恰好等于 bank 的周期，跨行读取永远落在同一个 bank。常规办法是用填充解决，每行多放一个元素就能打破这个周期。我还想保留相邻四个 float 的 16 字节拷贝，所以改用以四个元素为一组的置换，每行的 32 个值分成八组，只移动组的位置。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#FF7B72">int</span><span style="color:#D2A8FF"> a_index</span><span style="color:#E6EDF3">(</span><span style="color:#FF7B72">int</span><span style="color:#FFA657"> row</span><span style="color:#E6EDF3">, </span><span style="color:#FF7B72">int</span><span style="color:#FFA657"> col</span><span style="color:#E6EDF3">) {</span></span>
+<span class="line"><span style="color:#FF7B72">    int</span><span style="color:#E6EDF3"> group </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> (col </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">^</span><span style="color:#E6EDF3"> ((row </span><span style="color:#FF7B72">/</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">) </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 8</span><span style="color:#E6EDF3">);</span></span>
+<span class="line"><span style="color:#FF7B72">    return</span><span style="color:#E6EDF3"> row </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 32</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> group </span><span style="color:#FF7B72">*</span><span style="color:#79C0FF"> 4</span><span style="color:#FF7B72"> +</span><span style="color:#E6EDF3"> col </span><span style="color:#FF7B72">%</span><span style="color:#79C0FF"> 4</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span></code></pre>
+<p>以 col=0 为例，第 0–7 行留在组 0，第 8–15 行移到组 1，第 16–23 行移到组 2，依此类推。八个行组的起始 bank 于是变成 0、4、8、…、28，八个地址分散到八个 bank 上，相邻四个 lane 之间的广播也保留了下来（图 1）。</p>
+<p><img alt="普通行布局和 XOR 重排下 warp 0 的 lane 与 bank 对应关系" loading="lazy" decoding="async" width="1480" height="700" src="/_astro/bank-model.CYuJR5HD_2frI7I.webp"></p>
+<p><em>图 1　普通行布局和 XOR 重排下 warp 0 的 lane、字地址与 bank（i = 0，k = 0）。w0–w7 是八个不同的字，每个字由四个相邻 lane 共享并广播。普通布局把八个字都放进 bank 0，XOR 重排把它们分到八个 bank。</em></p>
+<p>固定一行时，XOR 是八个组之间的一一置换，不会丢掉或覆盖任何元素。组内的四个 float 也保持连续，可以整组拷贝。实验只重排 A，B 保持原来的布局。A 的生产者和消费者必须同时使用 <code>a_index</code>，如果只改了读取一侧，kernel 读到的就是另一组数，算出来的也不再是正确的 GEMM。我枚举了全部四个 warp、32 个 k 值和八个行偏移，原布局中最多有八个不同的字共用一个 bank，XOR 布局中只有一个。不过这个结论来自标量地址的计算。编译器可能把几次标量读取合并成宽指令，共享内存流水线也可能重新拆分请求，所以“八个地址”不能直接读成“八倍的时间”，后面还要用 SASS 和 Nsight Compute 核对。</p>
+<h2 id="跨-k-块的共享内存双缓冲">跨 K 块的共享内存双缓冲</h2>
+<p>布局定下来以后，下一步是沿 K 方向推进。单缓冲只有一份 A 和 B 的 tile，每个 K 块都要按下面的顺序走完，才能开始下一块。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="text"><code><span class="line"><span>load K chunk t</span></span>
+<span class="line"><span>block barrier: all inputs written</span></span>
+<span class="line"><span>compute every multiply-add for this chunk</span></span>
+<span class="line"><span>block barrier: all consumers done reading</span></span>
+<span class="line"><span>overwrite the same storage with chunk t+1</span></span></code></pre>
+<p>第一道屏障保证先写后读，第二道屏障保证读完再覆盖。CUDA 不保证四个 warp 步调一致，一个 warp 提前算完，不代表其他 warp 也已经读完。</p>
+<p>存储只有一份时，当前的计算还在读这块空间，所以即使知道下一块在哪里，也不能提前写入。第二个槽让第 t 块和第 t+1 块可以短暂共存。循环先装入第 0 块，之后一边用当前槽计算，一边准备另一个槽。等另一个槽准备好、当前槽也读完，两个槽就交换角色（图 2）。</p>
+<p><img alt="双缓冲下写入、读取与复用的先后，横轴表示依赖顺序，不是实测时间" loading="lazy" decoding="async" width="2079" height="756" src="/_astro/buffer-lifetime.B-W9jhDC_Z2vDMXK.webp"></p>
+<p><em>图 2　双缓冲下两个槽的生命周期。一个槽被读取时，拷贝指令可以写另一个槽。横轴是依赖的先后，不代表实测时间。</em></p>
+<p>异步版本用 <code>cp.async.cg.shared.global</code> 把数据从全局内存直接拷进共享内存，中间不经过程序可见的寄存器。线程发出拷贝以后可以继续执行，需要结果时才等待。<code>commit_group</code> 把本线程发出的拷贝收成一组，<code>wait_group 0</code> 等待本线程之前的所有组完成（<a href="https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async">PTX 的 cp.async 语义</a>）。把实现中的 tile 循环写成伪代码，预装、提交、等待和屏障的位置如下。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#FF7B72">if</span><span style="color:#E6EDF3"> (tiles </span><span style="color:#FF7B72">></span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">) {</span></span>
+<span class="line"><span style="color:#D2A8FF">    load_tile</span><span style="color:#E6EDF3">(</span><span style="color:#79C0FF">0</span><span style="color:#E6EDF3">, slot0);</span><span style="color:#8B949E">   // each thread handles its own piece of input</span></span>
+<span class="line"><span style="color:#D2A8FF">    commit_group</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    wait_group_0</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    __syncthreads</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span>
+<span class="line"><span style="color:#FF7B72">for</span><span style="color:#E6EDF3"> (</span><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> t </span><span style="color:#FF7B72">=</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">; t </span><span style="color:#FF7B72">&#x3C;</span><span style="color:#E6EDF3"> tiles; </span><span style="color:#FF7B72">++</span><span style="color:#E6EDF3">t) {</span></span>
+<span class="line"><span style="color:#FF7B72">    if</span><span style="color:#E6EDF3"> (t </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#FF7B72"> &#x3C;</span><span style="color:#E6EDF3"> tiles) {</span></span>
+<span class="line"><span style="color:#D2A8FF">        load_tile</span><span style="color:#E6EDF3">(t </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">, other_slot);</span></span>
+<span class="line"><span style="color:#D2A8FF">        commit_group</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#E6EDF3">    }</span></span>
+<span class="line"><span style="color:#D2A8FF">    compute_tile</span><span style="color:#E6EDF3">(current_slot);</span></span>
+<span class="line"><span style="color:#D2A8FF">    wait_group_0</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    __syncthreads</span><span style="color:#E6EDF3">();</span></span>
+<span class="line"><span style="color:#D2A8FF">    swap</span><span style="color:#E6EDF3">(current_slot, other_slot);</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span></code></pre>
+<p><code>wait_group</code> 代替不了 block 屏障。线程只等待自己的拷贝，既不知道其他线程的拷贝是否完成，也不知道另一个 warp 是否还在读旧槽。只有所有线程都等待完毕并到达屏障，才能确定下一块已经全部写好、当前块也已全部读完（图 3）。过了屏障，下一轮就可以读新槽，并把更后面的 K 块写进旧槽。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="mermaid"><code><span class="line"><span style="color:#E6EDF3">%%{init: {"sequence": {"actorMargin": 16, "width": 100, "height": 44, "boxMargin": 6, "noteMargin": 8, "messageMargin": 26, "mirrorActors": true}}}%%</span></span>
+<span class="line"><span style="color:#FF7B72">sequenceDiagram</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> S0</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> slot 0&#x3C;br/>第 t 块</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> A</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> warp 0</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> B</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> warp 3</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> S1</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> slot 1&#x3C;br/>第 t </span><span style="color:#E6EDF3">+ 1 块</span></span>
+<span class="line"><span style="color:#FFA657">    A</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> cp.async 写自己的部分</span></span>
+<span class="line"><span style="color:#FFA657">    B</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> cp.async 写自己的部分</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> A</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">B</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 各自 commit_group</span></span>
+<span class="line"><span style="color:#FFA657">    S0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">A</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 读第 t 块，做 FMA</span></span>
+<span class="line"><span style="color:#FFA657">    S0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">B</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 读第 t 块，做 FMA</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> A</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> wait_group 0&#x3C;br/>只确认自己的拷贝</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> B</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 可能还在读 slot 0，&#x3C;br/>拷贝也可能未完成</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S0</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> __syncthreads()，所有线程等完、读完</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S0</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">S1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 交换角色，slot 1 成为当前块，slot 0 可写第 t + 2 块</span></span></code></pre>
+<p><em>图 3　一次循环迭代中两个 warp 与两个槽的关系。<code>wait_group 0</code> 只确认发起等待的线程自己的拷贝，warp 3 此时可能还在读 slot 0，自己发出的拷贝也可能还没完成。只有过了 <code>__syncthreads()</code>，两个槽才能交换角色。</em></p>
+<p>如果装入和计算完全重叠，稳态下每个 K 块的时间会从 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>T</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">d</mi></mrow></msub><mo>+</mo><msub><mi>T</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">m</mi><mi mathvariant="normal">p</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></msub></mrow><annotation encoding="application/x-tex">T_{\rm load}+T_{\rm compute}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">load</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">compute</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span></span> 降到接近 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>max</mi><mo>⁡</mo><mo stretchy="false">(</mo><msub><mi>T</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">d</mi></mrow></msub><mo separator="true">,</mo><msub><mi>T</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">m</mi><mi mathvariant="normal">p</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></msub><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">\max(T_{\rm load},T_{\rm compute})</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0361em;vertical-align:-0.2861em;"></span><span class="mop">max</span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">load</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">compute</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mclose">)</span></span></span></span>。这个模型忽略了首块的装入、末块的计算、同步和资源竞争，只能指出流水线的机会在哪里。K 只有一块时根本没有稳态，那种情况下的速度差异它也解释不了。</p>
+<h3 id="寄存器双缓冲的首组预装">寄存器双缓冲的首组预装</h3>
+<p>数据进了共享内存，还要再搬进寄存器。每个 k 上，每个线程取八个 A 值和八个 B 值，更新 64 个累加器。实现在这一层也用了双缓冲，两组寄存器操作数轮流使用，一组喂给 FMA 时，下一组已经在装入。和共享内存的循环一样，这个小循环也必须先装好第一组（图 4）。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="cpp"><code><span class="line"><span style="color:#D2A8FF">load_fragment</span><span style="color:#E6EDF3">(</span><span style="color:#8B949E">/* k */</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">,</span><span style="color:#8B949E"> /* register slot */</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">);</span></span>
+<span class="line"><span style="color:#FF7B72">for</span><span style="color:#E6EDF3"> (</span><span style="color:#FF7B72">int</span><span style="color:#E6EDF3"> k </span><span style="color:#FF7B72">=</span><span style="color:#79C0FF"> 0</span><span style="color:#E6EDF3">; k </span><span style="color:#FF7B72">&#x3C;</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">; </span><span style="color:#FF7B72">++</span><span style="color:#E6EDF3">k) {</span></span>
+<span class="line"><span style="color:#FF7B72">    int</span><span style="color:#E6EDF3"> cur </span><span style="color:#FF7B72">=</span><span style="color:#E6EDF3"> k </span><span style="color:#FF7B72">&#x26;</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">;</span></span>
+<span class="line"><span style="color:#FF7B72">    if</span><span style="color:#E6EDF3"> (k </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#FF7B72"> &#x3C;</span><span style="color:#79C0FF"> 32</span><span style="color:#E6EDF3">) </span><span style="color:#D2A8FF">load_fragment</span><span style="color:#E6EDF3">(k </span><span style="color:#FF7B72">+</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">, cur </span><span style="color:#FF7B72">^</span><span style="color:#79C0FF"> 1</span><span style="color:#E6EDF3">);</span></span>
+<span class="line"><span style="color:#D2A8FF">    fma_fragment</span><span style="color:#E6EDF3">(cur);</span></span>
+<span class="line"><span style="color:#E6EDF3">}</span></span></code></pre>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="mermaid"><code><span class="line"><span style="color:#E6EDF3">%%{init: {"sequence": {"actorMargin": 16, "width": 100, "height": 44, "boxMargin": 6, "noteMargin": 8, "messageMargin": 26, "mirrorActors": true}}}%%</span></span>
+<span class="line"><span style="color:#FF7B72">sequenceDiagram</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> S</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> 共享内存&#x3C;br/>当前 K 块</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> R0</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> 寄存器组 0</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> R1</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> 寄存器组 1</span></span>
+<span class="line"><span style="color:#FF7B72">    participant</span><span style="color:#FFA657"> F</span><span style="color:#FF7B72"> as</span><span style="color:#A5D6FF"> FMA&#x3C;br/>64 个累加器</span></span>
+<span class="line"><span style="color:#FF7B72">    rect</span><span style="color:#A5D6FF"> rgba(60, 140, 220, 0.14)</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 循环前先装好组 0</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R0</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 预装 k = 0</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 第 0 轮装入 k = 1</span></span>
+<span class="line"><span style="color:#FFA657">    R0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 第 0 轮用 k = 0</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R0</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 第 1 轮装入 k = 2</span></span>
+<span class="line"><span style="color:#FFA657">    R1</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 第 1 轮用 k = 1</span></span>
+<span class="line"><span style="color:#FF7B72">    end</span></span>
+<span class="line"><span style="color:#FF7B72">    rect</span><span style="color:#A5D6FF"> rgba(230, 80, 60, 0.14)</span></span>
+<span class="line"><span style="color:#FF7B72">    Note</span><span style="color:#D2A8FF"> over</span><span style="color:#FFA657"> S</span><span style="color:#FF7B72">,</span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 缺少预装</span></span>
+<span class="line"><span style="color:#FFA657">    S</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">R1</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 第 0 轮装入 k = 1</span></span>
+<span class="line"><span style="color:#FFA657">    R0</span><span style="color:#FF7B72">->></span><span style="color:#FFA657">F</span><span style="color:#FF7B72">:</span><span style="color:#A5D6FF"> 第 0 轮读到未初始化的组 0</span></span>
+<span class="line"><span style="color:#FF7B72">    end</span></span></code></pre>
+<p><em>图 4　寄存器双缓冲的前两轮。上半部分在循环前装好组 0，第 0 轮用组 0 计算，同时把 k = 1 装进组 1。下半部分缺少预装，第 0 轮的 FMA 读到的是未初始化的组 0。</em></p>
+<p>如果删掉循环前的装入，第一轮只填了组 1，FMA 却在用组 0。把组 0 置零同样不对，那样会始终丢掉当前 tile 中 k=0 的贡献。除非专门设计跨 tile 的预装，每个新的共享内存 tile 都要重新装好第一组。</p>
+<h2 id="非整块边缘的补零指针对齐与带保护的写回">非整块边缘的补零、指针对齐与带保护的写回</h2>
+<p>流水线完成以后还要处理矩阵尺寸不是 tile 整数倍的情况。K=33 时第二个 K 块只有一个有效的 k，M=129 或 N=65 时，边缘的输出 tile 只有部分位置有效。tile 的计算本身不变，装入时给无效元素写零，写回时检查实际的行和列。</p>
+<p>每个四元素组先检查范围和实际对齐。四个元素都在范围内、源指针也 16 字节对齐时用异步宽拷贝，否则逐个读取有效元素，其余补零。K=33 时行距为 132 字节，不同的行满足不同的对齐条件，同一个 kernel 里就可能混用异步拷贝和普通的共享内存写入。</p>
+<p>两条路径都把数据写进同一套 XOR 布局，各自的区域互不重叠，消费者要等到循环末尾的异步等待和 block 屏障之后才读取。如果回退分支仍按普通行布局写入，对齐的矩阵能通过测试，边缘元素却会出错。所以范围检查、布局和阶段协议要放在一起审查。grid 也必须正确覆盖输出。实验直接使用 <code>ceil(N/64) × ceil(M/128)</code> 的二维 grid。曾有一个实现以八个列 tile 为一组重新映射 block。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="text"><code><span class="line"><span>tile_row = blockIdx.x >> 3</span></span>
+<span class="line"><span>tile_col = blockIdx.y * 8 + (blockIdx.x &#x26; 7)</span></span></code></pre>
+<p>这个重映射没有排除多出来的填充 tile。N=64 时只需要一列 tile，多出来的列 block 却照样读取 B、写入 C，<code>128×64×64</code> 因此报出 82 个 memcheck 错误，第一个是一次 16 字节的异步读取越界。重映射也许能改善 block 之间的缓存局部性，但前提是仍然只映射到有效的输出 tile。实验改用直接 grid，也没有拿越界的实现当性能基线。</p>
+<p>正确性是后面计时的前提。四个正式版本和一个兼容旧接口的入口通过了 240 项数值检查，覆盖 12 组形状，包括 K=0、尾块、0–3 个 float 的指针偏移和只有首项非零的输入。参考值在 CPU 上用 FP64 逐项累加，误差预算为 <code>1e-6 + 16*FLT_EPSILON*sum(abs(Aik*Bkj))</code>。Compute Sanitizer 的 memcheck 和 racecheck 对每个版本各跑 48 次，都是零错误、零 hazard。</p>
+<h2 id="从普通单缓冲到-xor-布局加异步拷贝的-gemm-变体">从普通单缓冲到 XOR 布局加异步拷贝的 GEMM 变体</h2>
+<p>四个实现共用前面的线程映射、8×8 外积和寄存器的预装，相邻两个版本只差一项设计选择（共享的实现在 <a href="https://github.com/Murmurwkk/cuda-operators/blob/main/gemm/gemm_pipeline.cuh"><code>gemm/gemm_pipeline.cuh</code></a>）。</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="表格"><table>
+<thead>
+<tr>
+<th>简称</th>
+<th>A 的共享内存布局</th>
+<th align="right">共享内存槽数</th>
+<th>global→shared</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw single</td>
+<td>普通行布局</td>
+<td align="right">1</td>
+<td>同步 float4，边缘用标量</td>
+</tr>
+<tr>
+<td>swizzle single</td>
+<td>四元素组 XOR</td>
+<td align="right">1</td>
+<td>同上</td>
+</tr>
+<tr>
+<td>swizzle double</td>
+<td>四元素组 XOR</td>
+<td align="right">2</td>
+<td>同步装入下一个槽</td>
+</tr>
+<tr>
+<td>async double</td>
+<td>四元素组 XOR</td>
+<td align="right">2</td>
+<td>有效组用 cp.async，边缘用标量</td>
+</tr>
+</tbody>
+</table></div>
+<p>四个版本沿一条路径逐步改动，没有搜索所有组合，所以能说明的只是这条路径上每一步的代价和收益。</p>
+<h3 id="异步拷贝指令与寄存器分配">异步拷贝指令与寄存器分配</h3>
+<p>先确认异步拷贝真的进了二进制。异步版本的 PTX 里有 <code>cp.async.cg.shared.global</code>、<code>cp.async.commit_group</code>、<code>cp.async.wait_group 0</code> 和 <code>bar.sync 0</code>，在 SM120 的 SASS 里变成下面的指令。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="text"><code><span class="line"><span>LDGSTS.E.BYPASS.128 ...</span></span>
+<span class="line"><span>LDGDEPBAR</span></span>
+<span class="line"><span>... compute and other instructions ...</span></span>
+<span class="line"><span>DEPBAR.LE SB0, 0x0</span></span></code></pre>
+<p>静态反汇编里，预装、循环和分支一共有五处 LDGSTS、两处提交和两处等待。不过指令出现的位置数不等于每个 tile 的执行次数，也说明不了有多少拷贝被计算掩盖。</p>
+<p>每一步改动也改变了编译出的寄存器和共享内存用量。</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="表格"><table>
+<thead>
+<tr>
+<th>版本</th>
+<th align="right">寄存器/线程</th>
+<th align="right">程序分配的共享内存/block</th>
+<th align="right">溢出读/写</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw single</td>
+<td align="right">128</td>
+<td align="right">24,576 B</td>
+<td align="right">0 / 0</td>
+</tr>
+<tr>
+<td>swizzle single</td>
+<td align="right">168</td>
+<td align="right">24,576 B</td>
+<td align="right">0 / 0</td>
+</tr>
+<tr>
+<td>swizzle double</td>
+<td align="right">211</td>
+<td align="right">49,152 B</td>
+<td align="right">0 / 0</td>
+</tr>
+<tr>
+<td>async double</td>
+<td align="right">211</td>
+<td align="right">49,152 B</td>
+<td align="right">0 / 0</td>
+</tr>
+</tbody>
+</table></div>
+<p>引入 XOR 让整个 kernel 多用了 40 个寄存器，多出来的寄存器是地址表达式、活跃区间和调度一起变化的结果。两个槽又让共享内存翻倍，寄存器数达到 211。四个版本都没有溢出，但零溢出只说明没有数据溢出到 local memory，多出的寄存器照样会影响驻留。</p>
+<h3 id="额外的共享内存-wavefront-与-block-驻留上限">额外的共享内存 wavefront 与 block 驻留上限</h3>
+<p>Nsight Compute 在 1024³ 上的采集可以直接和前面的推导对照，四个版本的 wavefront 和占用率如下。</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="表格"><table>
+<thead>
+<tr>
+<th>版本</th>
+<th align="right">shared wavefront</th>
+<th align="right">理想 wavefront</th>
+<th align="right">额外 wavefront</th>
+<th align="right">实际占用率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw single</td>
+<td align="right">13,369,344</td>
+<td align="right">9,175,040</td>
+<td align="right">4,194,304</td>
+<td align="right">28.86%</td>
+</tr>
+<tr>
+<td>swizzle single</td>
+<td align="right">7,208,960</td>
+<td align="right">7,208,960</td>
+<td align="right">0</td>
+<td align="right">22.35%</td>
+</tr>
+<tr>
+<td>swizzle double</td>
+<td align="right">7,208,960</td>
+<td align="right">7,208,960</td>
+<td align="right">0</td>
+<td align="right">14.81%</td>
+</tr>
+<tr>
+<td>async double</td>
+<td align="right">7,208,960</td>
+<td align="right">7,208,960</td>
+<td align="right">0</td>
+<td align="right">15.03%</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="四个实现的共享内存服务次数与实际驻留" loading="lazy" decoding="async" width="1820" height="740" src="/_astro/ncu-wavefront-occupancy.Bry4_cbe_yCr2F.webp"></p>
+<p><em>图 5　XOR 把 wavefront 降到理想值，占用率也随之下降。</em></p>
+<p>wavefront 可以理解为共享内存流水线的一个服务单位，即使没有冲突，一条宽读取也可能需要几个理想 wavefront。额外次数等于实际次数减去理想次数，理想次数按真实的指令和参与的线程计算。SASS 里主要的读取是 <code>LDS.128</code>，每个 lane 一次读四个 float，和前面每次读一个标量、八个地址的模型并不一致。</p>
+<p>为了找到额外的服务出在哪里，我从 raw 版本的 Source 页按 SASS 地址导出计数。额外的服务集中在 64 处 <code>LDS.128</code> 上，比如 <code>LDS.128 R20,[R4]</code> 实际执行 131072 次，理想值是 65536 次。64 处的差值加起来正好是 4194304，和总数相等。可见在真实的宽指令上，实际与理想之比只有 2，比标量模型预测的 8 小得多。</p>
+<pre class="astro-code github-dark-default" style="background-color:#0d1117;color:#e6edf3; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word;" tabindex="0" data-language="powershell"><code><span class="line"><span style="color:#E6EDF3">ncu </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">import pipeline</span><span style="color:#FF7B72">-</span><span style="color:#E6EDF3">raw.ncu</span><span style="color:#FF7B72">-</span><span style="color:#E6EDF3">rep </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">page source </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">print</span><span style="color:#FF7B72">-</span><span style="color:#E6EDF3">source sass </span><span style="color:#FF7B72">`</span></span>
+<span class="line"><span style="color:#FF7B72">  --</span><span style="color:#E6EDF3">metrics memory_l1_wavefronts_shared</span><span style="color:#FF7B72">,</span><span style="color:#E6EDF3">memory_l1_wavefronts_shared_ideal </span><span style="color:#FF7B72">--</span><span style="color:#E6EDF3">csv</span></span></code></pre>
+<p>核对时先选中同一个模板实例，再按 SASS 地址求差值，最后把目标读取的 lane 地址代回公式。按这个顺序做下来，就能说清优化作用在哪几条指令上，用不着只贴一张“冲突更少”的百分比截图（<a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute 指标与 SourceCounters</a>）。</p>
+<p>三个 XOR 版本的额外 wavefront 都降到了零，独立的硬件计数器 <code>l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum</code> 也从 raw 版本的 6297071 降到 swizzle single 的 7399。剩下的 7399 次说明 kernel 还没有完全摆脱 bank 冲突。</p>
+<p>代价也写在同一张表里。寄存器决定的 block 上限从 4 降到 3 再降到 2，共享内存决定的上限从 4 降到 2，实际占用率也跟着下降。布局确实改善了，能用来掩盖等待的驻留工作却变少了。总时间同时取决于这两方面，还取决于改动带来的其他指令变化，只能靠计时来判断。</p>
+<h2 id="四种-gemm-实现的配对-kernel-计时">四种 GEMM 实现的配对 kernel 计时</h2>
+<p>两方面的影响哪个更大，要看完整 kernel 的耗时。我把四个 kernel 放进同一个可执行文件，复用相同的输入输出地址，在多个独立进程里成对交替运行，表中给出后一个版本与前一个版本的时间比和 95% 区间。计时用 CUDA event 按批次测量，不含分配、传输和参考值的构造，输入重复使用，也不清空 L2。每组比较之前，输出都先通过了有限值、保护区、FP64 采样和整矩阵 cuBLAS 的检查。A/A 一行是同一个 kernel 和自己配对，用来检查测量本身的偏差。</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="表格"><table>
+<thead>
+<tr>
+<th>形状</th>
+<th>A → B</th>
+<th align="right">时间比 B/A</th>
+<th align="right">95% 区间</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1024³</td>
+<td>raw single → raw single (A/A)</td>
+<td align="right">1.0004</td>
+<td align="right">0.9950–1.0057</td>
+</tr>
+<tr>
+<td>1024³</td>
+<td>raw single → XOR single</td>
+<td align="right">1.2662</td>
+<td align="right">1.2587–1.2737</td>
+</tr>
+<tr>
+<td>1024³</td>
+<td>XOR single → XOR double</td>
+<td align="right">0.9306</td>
+<td align="right">0.9271–0.9340</td>
+</tr>
+<tr>
+<td>1024³</td>
+<td>XOR double → async double</td>
+<td align="right">0.8267</td>
+<td align="right">0.8222–0.8313</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>raw single → raw single (A/A)</td>
+<td align="right">0.9962</td>
+<td align="right">0.9899–1.0026</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>raw single → XOR single</td>
+<td align="right">1.0557</td>
+<td align="right">1.0488–1.0627</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>XOR single → XOR double</td>
+<td align="right">1.2203</td>
+<td align="right">1.2104–1.2303</td>
+</tr>
+<tr>
+<td>2048³</td>
+<td>XOR double → async double</td>
+<td align="right">0.7678</td>
+<td align="right">0.7606–0.7750</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="四个原生实现完整调用的配对时间比" loading="lazy" decoding="async" width="1620" height="648" src="/_astro/revision-paired.D4Piv7Do_ZtfIAr.webp"></p>
+<p><em>图 6　每行先列 A 再列 B，B/A 小于 1 表示 B 更快。误差棒是独立进程之间的 95% 区间，不是单次启动的范围。</em></p>
+<p>两个 A/A 的时间比都在 1±2% 以内，说明这套配对测量本身没有明显偏差。XOR 单缓冲在两个尺寸上都更慢。加上第二个同步槽以后，1024³ 的时间减少约 7%，2048³ 却增加了约 22%。异步拷贝在两个尺寸上都比同步双缓冲快，时间分别减少约 17% 和 23%。每组比较的都是完整的实现，把相邻的比值连乘起来，也不等于 raw 与 async 直接配对的结果。</p>
+<p>实验中 GPU 没有锁频，期间查到软件功率限制处于生效状态，记录还原不了每个 kernel 运行时的频率。所以这些比值只能说明完整实现的快慢，说明不了是哪种机制造成的。下面的寄存器对照检验的是一个更窄的假设，看 XOR 变慢和寄存器有没有关系。</p>
+<h3 id="寄存器上限让普通布局与-xor-布局的耗时顺序翻转">寄存器上限让普通布局与 XOR 布局的耗时顺序翻转</h3>
+<p>XOR 版本多用了 40 个寄存器，驻留也随之下降，限制寄存器数以后，两种布局的排名会不会变？第一次尝试是在整个文件上用 <code>-maxrregcount=128</code> 构建，结果 raw 仍用 128 个寄存器，XOR 仍用 168 个。kernel 上已有的 <code>__launch_bounds__</code> 注解让这个选项约束不到它们，那次构建不能算等寄存器测试。我另做了派生的头文件，把 launch bounds 注解换成 <code>__maxnreg__(128)</code> 或 <code>__maxnreg__(168)</code>，kernel 主体不变，分配超过上限时构建会直接报错（<a href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html">寄存器限定符及其相互作用</a>）。1024³ 上的结果如下。</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="表格"><table>
+<thead>
+<tr>
+<th>编译配置</th>
+<th align="right">实际寄存器 raw / XOR</th>
+<th align="right">raw / XOR 时间中位数（ms）</th>
+<th align="right">XOR/raw 时间比</th>
+<th align="right">95% 区间</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>原有的 launch bounds</td>
+<td align="right">128 / 168</td>
+<td align="right">0.6211 / 0.7879</td>
+<td align="right">1.2662</td>
+<td align="right">1.2587–1.2737</td>
+</tr>
+<tr>
+<td>派生 maxnreg 128</td>
+<td align="right">124 / 128</td>
+<td align="right">0.7030 / 0.6898</td>
+<td align="right">0.9811</td>
+<td align="right">0.9722–0.9902</td>
+</tr>
+<tr>
+<td>派生 maxnreg 168</td>
+<td align="right">167 / 168</td>
+<td align="right">0.7897 / 0.6496</td>
+<td align="right">0.8210</td>
+<td align="right">0.8169–0.8252</td>
+</tr>
+</tbody>
+</table></div>
+<p>两种派生配置的 A/A 对照同样在 ±2% 以内。表中所有 kernel 的静态共享内存都是 24,576 B，也都没有溢出。绝对时间是各配置自己的中位数，不同配置之间没有配对，所以只能比较同一配置内的 XOR/raw 时间比。</p>
+<p>两种限制下，原来的排名都翻了过来，在 168 个寄存器的配置里 XOR 反而少用约 18% 的时间。这说明耗时对编译和资源配置很敏感，但不说明 XOR 本身变快了，也不说明原来的落后完全来自占用率。168 寄存器的配置里，raw 的寄存器也从 128 变成了 167。两边都变了，而且换注解除了改变寄存器分配，还可能改变指令调度和活跃区间。相同的上限不保证相同的寄存器数，没有溢出也不能证明生成的指令相同，零额外 wavefront 的采集也没有在这些限制寄存器的二进制上重做。所以结果支持把寄存器和资源效应算作解释的一部分，周期级别上的确切原因还没有确定。</p>
+<h2 id="短-k-与更大方阵上的双缓冲耗时">短 K 与更大方阵上的双缓冲耗时</h2>
+<p>配对计时只覆盖了两个方阵尺寸。另一套预热基准测了更多形状，用来看双缓冲和异步拷贝在什么条件下有用。每个配置跑三轮，每轮 30 批，中心值取三轮中位数的中位数。Nsight Compute 只用来解释内存访问，计时都不来自它的 replay。</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="表格"><table>
+<thead>
+<tr>
+<th align="right">M=N=K</th>
+<th align="right">raw single / ms</th>
+<th align="right">swizzle single / ms</th>
+<th align="right">swizzle double / ms</th>
+<th align="right">async double / ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="right">512</td>
+<td align="right">0.07244</td>
+<td align="right">0.06988</td>
+<td align="right">0.06890</td>
+<td align="right">0.05080</td>
+</tr>
+<tr>
+<td align="right">1024</td>
+<td align="right">0.30379</td>
+<td align="right">0.36307</td>
+<td align="right">0.33876</td>
+<td align="right">0.29852</td>
+</tr>
+<tr>
+<td align="right">2048</td>
+<td align="right">2.33407</td>
+<td align="right">2.47729</td>
+<td align="right">2.82787</td>
+<td align="right">2.25238</td>
+</tr>
+</tbody>
+</table></div>
+<p><img alt="同一计算映射下四种布局和装入方式在方阵上的耗时" loading="lazy" decoding="async" width="1332" height="1512" src="/_astro/pipeline-ablation.BEu2hRpB_Z16HRAX.webp"></p>
+<p><em>图 7　三种方阵尺寸下的四个实现。</em></p>
+<p>这套基准里 1024³ 的 XOR 单缓冲同样更慢，约慢 19.5%。raw 三轮的范围是 0.30325–0.30822 ms，swizzle 是 0.36302–0.36312 ms，两者不重叠。第二个槽在 1024³ 上有帮助，在 2048³ 上却让时间从 2.47729 ms 升到 2.82787 ms，和配对计时的方向一致。第二个槽提供了提前装入的空间，也多占了一份共享内存。</p>
+<p>换成异步拷贝后，2048³ 降到 2.25238 ms，比同布局的同步双缓冲低约 20.4%，比原始的 raw 单缓冲 2.33407 ms 只低约 3.5%。前一个比较衡量的是拷贝机制的变化，后一个衡量的是整体设计，两者要分开看。</p>
+<p>短 K 用来检查有没有把每一项变化都错归功于流水线重叠。<code>128×64×32</code> 只有一个输出 tile 和一个 K 块，没有可以预取的数据。async 在这里用时 11.78 µs，raw 为 12.54 µs，这点差别只能说明拷贝路径和编译出的调度整体变了，不能当作跨 tile 重叠的证据。K=64 时两个版本分别为 12.71 和 12.66 µs，三轮的范围相互重叠。</p>
+<p>把可分页主机内存的传输和同步也算进去，微秒级的 kernel 差异在总等待时间里就更小了（图 8）。图中的端到端时间不含分配、编译和创建 handle，不能和输入已经驻留在 GPU 上的重复调用混在一起比较。</p>
+<p><img alt="小形状的设备时间与包含主机往返的时间" loading="lazy" decoding="async" width="1404" height="864" src="/_astro/pipeline-small.DraleJFV_ZClMtn.webp"></p>
+<p><em>图 8　小形状上的设备时间和包含主机往返的时间。左图是对齐的 128×64×32 输入，右图是偏移一个 float 的 129×65×33 输入。蓝柱只计设备执行，橙柱还包括可分页内存的上传、回传和同步。</em></p>
+<p>另外八种形状用来检验这个 tile 是否适合其他矩阵形状。这些速度比来自另一批测量，都以同一形状的 raw 单缓冲为基准（图 9）。</p>
+<p><img alt="瘦长矩阵与短 K 矩阵上的相对性能" loading="lazy" decoding="async" width="1404" height="1007" src="/_astro/shape-map.Bye2q7WX_Z1F1JnL.webp"></p>
+<p><em>图 9　按形状划分的相对速度。</em></p>
+<p><code>8192×64×128</code> 正好铺满输出 tile，raw 和 async 分别用时 38.822 和 34.453 µs。交换 M 和 N 之后只有 64 行有效输出，每个 128 行的 tile 空着一半，时间变成 39.771 和 39.395 µs。两种形状的 FLOP 数相同，但交换后的 tile 映射不再合适。<code>512×512×16</code> 同样没有稳态的流水线，从 14.448 µs 到 12.855 µs 的变化也不能解释为跨 K 块的重叠。</p>
+<p>4096³ 上 raw 的中心值为 23.958 ms，async 为 24.898 ms，三轮的范围分别为 22.838–28.531 ms 和 22.793–32.870 ms。波动比两个中心值之间约 4% 的差距还大，所以数据并不表明 async 更慢。async 的中位数低于同布局的同步双缓冲（31.950 ms），可是 4096³ 没有做配对确认，这也不能说明 XOR 加异步的整体设计胜过普通布局。</p>
+<h2 id="只靠硬件参数的-roofline-估计在-gemm-设计中的局限">只靠硬件参数的 Roofline 估计在 GEMM 设计中的局限</h2>
+<p>回头看，我最大的教训是没有先给算子建模（比如用 roofline 模型）就去尝试各种技巧，收获并不大。当时我确实试着建立 roofline 模型、推导公式，可是推出的关系非常复杂，几个参数稍有变化，算术强度就剧烈改变。所以很想请各位给我指个方向，面对一个给定的算子，限制因素是只能靠经验判断，还是先跑一个基线 kernel 再读 Nsight 的结果？从基本硬件参数推导公式，在算子设计中到底有没有实际价值？</p>
+<details class="references">
+<summary>参考文献</summary>
+<ol>
+<li><a href="https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#shared-memory-5-x">CUDA 共享内存说明</a></li>
+<li><a href="https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async">PTX 的 cp.async 语义</a></li>
+<li><a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute 指标与 SourceCounters</a></li>
+<li><a href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html">寄存器限定符及其相互作用</a></li>
+<li><a href="https://github.com/Murmurwkk/cuda-operators">Murmurwkk/cuda-operators</a></li>
+<li><a href="https://github.com/Murmurwkk/cuda-operators/blob/main/gemm/gemm_pipeline.cuh"><code>gemm/gemm_pipeline.cuh</code>（Murmurwkk/cuda-operators，main）</a></li>
+</ol>
+</details></div> </article> <aside class="toc toc-side" aria-label="目录"> <p class="toc-title">目录</p> <ol class="toc-list"> <li> <div class="toc-row"> <a href="#128-个线程对-12864-gemm-输出-tile-的分工">128 个线程对 128×64 GEMM 输出 tile 的分工</a>  </div>  </li><li> <div class="toc-row"> <a href="#xor-重排前后的共享内存-bank-冲突">XOR 重排前后的共享内存 bank 冲突</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#跨-k-块的共享内存双缓冲">跨 K 块的共享内存双缓冲</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-side-2" aria-label="跨 K 块的共享内存双缓冲：1 个小节"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-side-2" hidden> <li><a href="#寄存器双缓冲的首组预装">寄存器双缓冲的首组预装</a></li> </ol> </li><li> <div class="toc-row"> <a href="#非整块边缘的补零指针对齐与带保护的写回">非整块边缘的补零、指针对齐与带保护的写回</a>  </div>  </li><li class="has-sub"> <div class="toc-row"> <a href="#从普通单缓冲到-xor-布局加异步拷贝的-gemm-变体">从普通单缓冲到 XOR 布局加异步拷贝的 GEMM 变体</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-side-4" aria-label="从普通单缓冲到 XOR 布局加异步拷贝的 GEMM 变体：2 个小节"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-side-4" hidden> <li><a href="#异步拷贝指令与寄存器分配">异步拷贝指令与寄存器分配</a></li><li><a href="#额外的共享内存-wavefront-与-block-驻留上限">额外的共享内存 wavefront 与 block 驻留上限</a></li> </ol> </li><li class="has-sub"> <div class="toc-row"> <a href="#四种-gemm-实现的配对-kernel-计时">四种 GEMM 实现的配对 kernel 计时</a> <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="toc-side-5" aria-label="四种 GEMM 实现的配对 kernel 计时：1 个小节"> <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg> </button> </div> <ol class="toc-sub" id="toc-side-5" hidden> <li><a href="#寄存器上限让普通布局与-xor-布局的耗时顺序翻转">寄存器上限让普通布局与 XOR 布局的耗时顺序翻转</a></li> </ol> </li><li> <div class="toc-row"> <a href="#短-k-与更大方阵上的双缓冲耗时">短 K 与更大方阵上的双缓冲耗时</a>  </div>  </li><li> <div class="toc-row"> <a href="#只靠硬件参数的-roofline-估计在-gemm-设计中的局限">只靠硬件参数的 Roofline 估计在 GEMM 设计中的局限</a>  </div>  </li> </ol> </aside> </div> </main> <footer> <div class="shell footer-inner"> <span>© 2026 MUR</span> <a href="/rss.xml">RSS</a> </div> </footer> <button class="back-to-top" type="button" aria-label="Back to top" hidden> <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2 3.4 7.8a.75.75 0 0 0 1.06 1.06L7.25 6.07v6.68a.75.75 0 0 0 1.5 0V6.07l2.79 2.79A.75.75 0 1 0 12.6 7.8L8 3.2Z"></path></svg> </button> <div id="translation-tip" role="tooltip" lang="zh-CN" hidden></div><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.iE2xYpyv.js"></script> </body> </html><script type="module">function e(e,t){let n=e.querySelector(`:scope > .toc-row > .toc-toggle`),r=e.querySelector(`:scope > .toc-sub`);n&&r&&(n.setAttribute(`aria-expanded`,String(t)),r.hidden=!t)}function t(t){t.parentElement?.querySelectorAll(`:scope > li.has-sub`).forEach(n=>e(n,n===t))}document.querySelectorAll(`.toc-toggle`).forEach(n=>{n.addEventListener(`click`,()=>{let r=n.closest(`li`);n.getAttribute(`aria-expanded`)===`true`?e(r,!1):t(r)})}),document.querySelectorAll(`.toc li.has-sub > .toc-row > a`).forEach(e=>{e.addEventListener(`click`,n=>{let r=e.closest(`li`);r.querySelector(`:scope > .toc-sub`)?.hasAttribute(`hidden`)&&e.closest(`.toc-inline`)&&n.preventDefault(),t(r)})}),document.querySelectorAll(`.toc-inline a`).forEach(e=>{e.addEventListener(`click`,t=>{t.defaultPrevented||e.closest(`details`)?.removeAttribute(`open`)})});var n=[...document.querySelectorAll(`.toc-side .toc-list > li > .toc-row > a`)],r=[...document.querySelectorAll(`.toc-side a`)],i=r.map(e=>({link:e,target:document.getElementById(decodeURIComponent(e.hash.slice(1)))})).filter(e=>!!e.target).sort((e,t)=>e.target.compareDocumentPosition(t.target)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);function a(){let e=window.innerHeight*.3,t;for(let{link:n,target:r}of i)if(r.getBoundingClientRect().top<=e)t=n;else break;let a=t?.closest(`.toc-list > li`)?.querySelector(`:scope > .toc-row > a`);r.forEach(e=>{e===a||e===t&&!n.includes(e)?e.setAttribute(`aria-current`,`location`):e.removeAttribute(`aria-current`)})}if(i.length){let e=0;window.addEventListener(`scroll`,()=>{e||=window.requestAnimationFrame(()=>{a(),e=0})},{passive:!0}),a()}</script>
